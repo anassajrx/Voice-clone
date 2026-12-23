@@ -180,7 +180,7 @@ def with_pause(wav: np.ndarray, sr: int, pause: float) -> np.ndarray:
     return np.concatenate([np.asarray(wav, dtype=np.float32), np.zeros(int(sr * pause), dtype=np.float32)])
 
 
-MAX_REFERENCE = 20.0    # seconds of voice the model gets to imitate; more makes it worse
+MAX_REFERENCE = 20.0    # seconds of voice the model gets to imitate; more does not make it closer
 STYLE_GAP = 0.15        # silence where the tone changes inside a line, like taking a breath
 
 

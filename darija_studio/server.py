@@ -27,7 +27,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from . import __version__
-from .engine import LANGUAGES, MODELS, GenerationParams, plan_chunks, with_pause
+from .engine import LANGUAGES, MODELS, GenerationParams, load_model, plan_chunks, transcribe, with_pause
 from . import cleaning
 from .speakers import CLIPS, LANGUAGE_CLIPS, Clip, SpeakerRegistry
 from .tags import STYLES, parse
@@ -37,6 +37,7 @@ log = logging.getLogger("darija_studio.server")
 
 WEBUI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webui")
 MAX_CHARS = 3000
+MAX_LOADED = 2
 
 EXAMPLES = {
     "ary": [
@@ -66,8 +67,8 @@ _INVISIBLE = re.compile("[\u200b\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufe
 _OUT_DIR = os.path.join(tempfile.gettempdir(), "darija_studio_out")
 os.makedirs(_OUT_DIR, exist_ok=True)
 
-# tts: model id -> loaded model
-_STATE: dict = {"tts": {}, "labels": {}, "voices": None, "device": "", "tashkeel": Tashkeel()}
+# tts: model id -> loaded model. repos: model id -> what to load.
+_STATE: dict = {"tts": {}, "labels": {}, "repos": {}, "voices": None, "device": "", "tashkeel": Tashkeel()}
 
 
 # --------------------------------------------------------------------------- mock engine
@@ -108,9 +109,6 @@ class MockTTS:
                 time.sleep(0.25 + 0.003 * len(piece))
                 yield with_pause(self._babble(piece, f0, speed), self.sampling_rate, pause)
 
-    def transcribe(self, path):
-        return "sample text"
-
     def synthesize(self, text, **kw):
         return np.concatenate(list(self.stream(text, **kw)))
 
@@ -146,8 +144,8 @@ def _request(text, language, speaker, model, num_step, speed, normalize, tashkee
     text = _check_text(text)
     if language not in LANGUAGES:
         raise _error(f"unknown language: {language}")
-    if model not in _STATE["tts"]:
-        raise _error("That model is not loaded")
+    if model not in _STATE["labels"]:
+        raise _error("That model does not exist")
     try:
         voice = _STATE["voices"].get(speaker or "")
     except KeyError:
@@ -158,14 +156,36 @@ def _request(text, language, speaker, model, num_step, speed, normalize, tashkee
             text = _STATE["tashkeel"](text)
         except RuntimeError:                  # better without the marks than no audio
             log.warning("Reading without tashkeel")
-    return _STATE["tts"][model], text, dict(voice=voice, language=language, normalize=bool(normalize), params=params)
+    return _model(model), text, dict(voice=voice, language=language, normalize=bool(normalize), params=params)
+
+
+def _model(model_id: str):
+    """The model, loaded the first time it is chosen. A free GPU has room for two, so a third
+    takes the place of the one used longest ago."""
+    loaded = _STATE["tts"]
+    if model_id in loaded:
+        loaded[model_id] = loaded.pop(model_id)          # now the most recently used
+        return loaded[model_id]
+    if len(loaded) >= MAX_LOADED:
+        import gc
+        import torch
+        del loaded[next(iter(loaded))]
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    try:
+        loaded[model_id] = load_model(*_STATE["repos"][model_id])
+    except Exception:
+        log.exception("Could not load %s", model_id)
+        raise _error(f"{_STATE['labels'][model_id]} could not be loaded. Choose another model.")
+    return loaded[model_id]
 
 
 # --------------------------------------------------------------------------- endpoints
 def api_info() -> dict:
     return {
         "version": __version__,
-        "models": [{"id": k, "label": _STATE["labels"][k]} for k in _STATE["tts"]],
+        "models": [{"id": k, "label": _STATE["labels"][k]} for k in _STATE["labels"]],
         "device": _STATE["device"],
         "mock": _STATE["device"] == "mock",
         "max_chars": MAX_CHARS,
@@ -210,7 +230,7 @@ def api_save_voice(name, gender, files, meta) -> str:
         raise _error("Record your voice first")
     # The model needs the exact words of a clip, so write them down if the user did not.
     for key, clip in clips.items():
-        clip.text = clip.text or next(iter(_STATE["tts"].values())).transcribe(clip.path)
+        clip.text = clip.text or ("sample text" if _STATE["device"] == "mock" else transcribe(clip.path))
         if not clip.text:
             raise _error(f"No words were heard in the {key} recording")
     gender = "female" if gender == "female" else "male"
@@ -308,14 +328,12 @@ def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Opti
     if mock:
         _STATE.update(tts={k: MockTTS() for k in models}, device="mock")
         return
-    from .engine import DarijaTTS
     _STATE["tts"] = {}
+    _STATE["repos"] = {k: (MODELS[k][1],) for k in models}
     if adapter:
         _STATE["labels"]["mine"] = "My model"
-        _STATE["tts"]["mine"] = DarijaTTS.from_pretrained(adapter_base, adapter)
-    for k in models:
-        _STATE["tts"][k] = DarijaTTS.from_pretrained(MODELS[k][1])
-    _STATE["device"] = str(next(iter(_STATE["tts"].values())).model.device)
+        _STATE["repos"]["mine"] = (adapter_base, adapter)
+    _STATE["device"] = _model(models[0]).device          # the others are loaded when they are chosen
 
 
 def install_ui_routes(app) -> None:

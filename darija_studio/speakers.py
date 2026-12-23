@@ -54,9 +54,9 @@ class Speaker:
     clips: Dict[str, Clip]
     mine: bool = False
 
-    def clip(self, language: str, style: Optional[str] = None) -> Tuple[Clip, bool]:
-        """The clip to imitate, and whether it was recorded in `style` (or the closest tone)."""
-        for tone in (style, NEAREST.get(style)):
+    def clip(self, language: str, style: Optional[str] = None, borrow: bool = True) -> Tuple[Clip, bool]:
+        """The clip to imitate, and whether it was recorded in `style` (or, to `borrow`, the closest tone)."""
+        for tone in (style, NEAREST.get(style) if borrow else None):
             keys = (f"{tone}_en", tone) if language == "en" else (tone, f"{tone}_en")
             for key in keys:
                 if key in self.clips:

@@ -30,8 +30,8 @@ Recordings are cleaned of noise with [DPDFNet](https://github.com/ceva-ip/DPDFNe
 ## Built on
 
 - [VoiceTuT-TTS](https://github.com/MohammedAly22/VoiceTuT-TTS) by Mohammed Aly (Apache-2.0, see `LICENSE-VoiceTuT`): the studio is adapted from its web app. Changed here: Darija with English, Moroccan numbers, tags, tashkeel, voices with several clips, a choice of models, and a new design.
-- [OmniVoice](https://github.com/k2-fsa/OmniVoice): the engine. Code is Apache-2.0, weights are **CC-BY-NC (non-commercial)**.
-- [Lahgtna](https://huggingface.co/oddadmix/lahgtna-omnivoice-v2) and [Darija Kore](https://huggingface.co/ai-ssam/darija-omnivoice-kore-v1) (CC-BY-NC): the two models, both trained from OmniVoice.
+- [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2) (Apache-2.0, commercial use allowed): the main model. It clones a voice from its sound alone and can be told which tone to use.
+- [OmniVoice](https://github.com/k2-fsa/OmniVoice) (weights **CC-BY-NC, non-commercial**) and [Lahgtna](https://huggingface.co/oddadmix/lahgtna-omnivoice-v2), trained from it on Arabic dialects: the two other models to choose from.
 - [DODa Darija speech](https://huggingface.co/datasets/Jip7e/doda-darija-cosyvoice2) (CC-BY 4.0), from [AtlasIA's DODa](https://huggingface.co/datasets/atlasia/DODa-audio-dataset): the 7 Moroccan voices (one clip each, volume adjusted), the training audio, and many of the lines to read.
 - The English voices are synthetic, made with OmniVoice.
 

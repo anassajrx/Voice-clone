@@ -1,5 +1,5 @@
 """
-Speech engine: OmniVoice, plus Darija text normalization, tags, voices and streaming.
+Speech engines: VoxCPM2 (vox.py) and OmniVoice, plus Darija text normalization, tags, voices and streaming.
 
 Long text is split at tags, sentences and pauses, and each piece is generated on its own, so
 ``stream`` can hand over audio as soon as the first piece is ready.
@@ -27,9 +27,12 @@ log = logging.getLogger("darija_studio")
 LANGUAGES = ("ary", "en")        # Darija (with English words in it), English
 
 # The models the studio offers: id -> (name in the UI, Hugging Face repo). The first is the default.
+# Models trained further on a few Moroccan voices pull every clone towards those voices, so the
+# first two are the ones made to clone anyone. Lahgtna is there for its Darija accent.
 MODELS = {
+    "vox": ("VoxCPM2", "openbmb/VoxCPM2"),
+    "omni": ("OmniVoice", "k2-fsa/OmniVoice"),
     "lahgtna": ("Lahgtna", "oddadmix/lahgtna-omnivoice-v2"),
-    "kore": ("Darija Kore", "ai-ssam/darija-omnivoice-kore-v1"),
 }
 
 
@@ -196,6 +199,20 @@ def _read(path: str, sr: int) -> np.ndarray:
     return audio
 
 
+def transcribe(path: str) -> str:
+    """Write down what a clip says (Whisper, loaded for the occasion: the GPU has no room to keep it)."""
+    import torch
+    from transformers import pipeline
+    cuda = torch.cuda.is_available()
+    asr = pipeline("automatic-speech-recognition", "openai/whisper-large-v3-turbo", device=0 if cuda else -1,
+                   dtype=torch.float16 if cuda else torch.float32)
+    text = asr({"raw": _read(path, 16000), "sampling_rate": 16000})["text"].strip()
+    del asr
+    if cuda:
+        torch.cuda.empty_cache()
+    return text
+
+
 def _smooth(wav: np.ndarray, sr: int, gain: float) -> np.ndarray:
     """Make a piece fit the ones around it: same loudness, soft edges. Clips recorded in
     different tones are never equally loud, and that is what makes a change of tone jump."""
@@ -227,10 +244,22 @@ def _with_sounds(section: Section, voice: Speaker) -> List[Section]:
     return out
 
 
+def load_model(repo: str, adapter: Optional[str] = None) -> "DarijaTTS":
+    """The engine that runs `repo`, with the model loaded."""
+    if repo == MODELS["vox"][1]:
+        from .vox import VoxTTS
+        return VoxTTS.from_pretrained(repo)
+    return DarijaTTS.from_pretrained(repo, adapter)
+
+
 class DarijaTTS:
-    def __init__(self, model):
+    """OmniVoice."""
+
+    borrows_tones = True        # a tone that was not recorded is read with the closest one that was
+
+    def __init__(self, model, sampling_rate: Optional[int] = None):
         self.model = model
-        self.sampling_rate = model.sampling_rate
+        self.sampling_rate = sampling_rate or model.sampling_rate
         self.normalizer = ArabicNormalizer()
         self._prompts: Dict[tuple, object] = {}
 
@@ -249,9 +278,13 @@ class DarijaTTS:
             net = load_lora_adapter(net, str(adapter))
         return cls(net)
 
+    @property
+    def device(self) -> str:
+        return str(self.model.device)
+
     def _prompt(self, *clips: Clip):
-        """The encoded voice, from one clip or several in a row. Kept, so a long text does not
-        encode it again for every piece."""
+        """The voice to imitate, from one clip or several in a row. Kept, so a long text does not
+        prepare it again for every piece."""
         budget = MAX_REFERENCE / len(clips)
         key = tuple((c.path, os.path.getmtime(c.path), c.text) for c in clips)
         if key not in self._prompts:
@@ -264,8 +297,17 @@ class DarijaTTS:
                 wav = _read(clip.path, sr)
                 audio += [level(wav[:int(end * sr)] if end else wav, sr), np.zeros(sr // 4, dtype=np.float32)]
                 words.append(text if text.rstrip().endswith((".", "!", "?", "؟")) else text.rstrip() + ".")
-            self._prompts[key] = self.model.create_voice_clone_prompt((np.concatenate(audio[:-1]), sr), " ".join(words))
+            self._prompts[key] = self._encode(np.concatenate(audio[:-1]), " ".join(words))
         return self._prompts[key]
+
+    def _encode(self, audio: np.ndarray, words: str):
+        return self.model.create_voice_clone_prompt((audio, self.sampling_rate), words)
+
+    def _say(self, text: str, prompt, language: str, params: GenerationParams, style: Optional[str], recorded: bool) -> np.ndarray:
+        """One piece of audio. `recorded`: the voice in `prompt` already has the tone `style`."""
+        speed = 1.0 if recorded else STYLES.get(style, Style()).speed      # a recorded clip has its own tempo
+        return self.model.generate(text=text, language=language, voice_clone_prompt=prompt,
+                                   **replace(params, speed=params.speed * speed).as_kwargs())[0]
 
     def stream(self, text: str, *, voice: Speaker, language: str = "ary", normalize: bool = True,
                params: Optional[GenerationParams] = None) -> Iterator[np.ndarray]:
@@ -277,11 +319,10 @@ class DarijaTTS:
         # are heard, and one or two words alone are too short to be said well.
         mixed = language == "ary" and any(_ENGLISH.search(section.text) for section in sections)
         for i, section in enumerate(sections):
-            clip, recorded = voice.clip(language, section.style)
-            english = voice.other_language(section.style) if mixed else None
+            clip, recorded = voice.clip(language, section.style, borrow=self.borrows_tones)
+            english = voice.other_language(section.style if recorded else None) if mixed else None
             prompt = self._prompt(*([clip, english] if english and english is not clip else [clip]))
             style = STYLES.get(section.style, Style())
-            speed = 1.0 if recorded else style.speed      # a recorded clip has its own tempo
             sound = TONE_SOUNDS.get(section.style)
             if sound and sound not in section.text and not recorded:
                 section.text = f"{sound} {section.text}"
@@ -294,18 +335,8 @@ class DarijaTTS:
                     chunk = self.normalizer.normalize(chunk, language=language)
                 if not re.search(r"\w", chunk):
                     continue
-                wav = self.model.generate(
-                    text=chunk, language=language, voice_clone_prompt=prompt,
-                    **replace(params, speed=params.speed * speed).as_kwargs())[0]
+                wav = self._say(chunk, prompt, language, params, section.style, recorded)
                 yield with_pause(_smooth(wav, self.sampling_rate, style.gain), self.sampling_rate, pause)
-
-    def transcribe(self, path: str) -> str:
-        """Write down what a clip says (Whisper, loaded on first use)."""
-        import soundfile as sf
-        if self.model._asr_pipe is None:
-            self.model.load_asr_model()
-        audio, sr = sf.read(path, dtype="float32", always_2d=True)
-        return self.model.transcribe((audio.mean(axis=1), sr)).strip()
 
     def synthesize(self, text: str, **kw) -> np.ndarray:
         pieces = list(self.stream(text, **kw))

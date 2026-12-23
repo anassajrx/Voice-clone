@@ -293,7 +293,7 @@ export default function App() {
           <span>
             Built on <a href="https://github.com/k2-fsa/OmniVoice">OmniVoice</a> and <a href="https://github.com/MohammedAly22/VoiceTuT-TTS">VoiceTuT-TTS</a>
           </span>
-          <span>The models are for non-commercial use</span>
+          <span>VoxCPM2 is free for any use. OmniVoice and Lahgtna are for non-commercial use</span>
         </footer>
       </div>
 

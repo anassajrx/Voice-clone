@@ -1,9 +1,9 @@
 """
 Delivery tags in a script, in the style of ElevenLabs: "[energetic] ... [pause] ... [laughs]".
 
-OmniVoice has no emotion control when it clones a voice: it copies the delivery of the clip it
-is given. So a style tag switches to the clip the user recorded in that style. A voice without
-one only gets the style's tempo and loudness.
+A style tag switches to the clip the user recorded in that style. Without one, VoxCPM2 is asked
+for the tone in words (vox.py). OmniVoice only copies the clip it is given, so there the style
+gets the closest recorded tone, or just its tempo and loudness.
 
 * Pauses:  [pause], [short pause], [long pause], [pause 2s]. Real silence.
 * Tones:   [energetic], [sad], [angry]... and the ElevenLabs names for them. They last until the

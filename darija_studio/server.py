@@ -197,13 +197,15 @@ def api_clean(recording) -> str:
 def api_save_voice(name, gender, files, meta) -> str:
     """Keep a voice for next time. Returns its id.
 
-    files: one clip per entry of `meta`, a JSON list of {"key": one of CLIPS, "text": what is said}.
+    files: one clip per entry of `meta`, a JSON list of {"key": one of CLIPS, "text": what is said,
+    "parts": [[second where a sentence ends, its words], ...]}.
     """
     meta = json.loads(meta or "[]")
     files = files or []
     if len(files) != len(meta) or any(m.get("key") not in CLIPS for m in meta):
         raise _error("The recordings did not arrive complete. Try again.")
-    clips = {m["key"]: Clip(str(f), (m.get("text") or "").strip()) for f, m in zip(files, meta)}
+    clips = {m["key"]: Clip(str(f), (m.get("text") or "").strip(),
+                            tuple((float(end), str(words)) for end, words in m.get("parts") or ())) for f, m in zip(files, meta)}
     if not any(k in clips for k in LANGUAGE_CLIPS):
         raise _error("Record your voice first")
     # The model needs the exact words of a clip, so write them down if the user did not.

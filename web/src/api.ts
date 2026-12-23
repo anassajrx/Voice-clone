@@ -108,6 +108,7 @@ export interface NewClip {
   key: ClipKey;
   wav: Blob;
   text: string; // empty: the server writes down the words itself
+  parts?: [number, string][]; // its sentences: the second where each ends, and its words
 }
 
 /** Keep a voice on the server. Returns its id. */
@@ -117,7 +118,7 @@ export const saveVoice = (name: string, gender: string, clips: NewClip[]) =>
     gender,
     // a File (not a bare Blob): @gradio/client checks `instanceof Buffer` before Blob, which throws in browsers
     clips.map((c) => handle_file(new File([c.wav], `${c.key}.wav`, { type: "audio/wav" }))),
-    JSON.stringify(clips.map(({ key, text }) => ({ key, text }))),
+    JSON.stringify(clips.map(({ key, text, parts }) => ({ key, text, parts }))),
   ]);
 
 export const deleteVoice = (id: string) => call<string>("/delete_voice", [id]);

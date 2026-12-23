@@ -65,6 +65,7 @@ class GenerationParams:
 # --------------------------------------------------------------------------- chunk planning
 # Silence (seconds) inserted where the writer asked for a pause, or where a chunk is cut.
 PAUSES = {"paragraph": 0.75, "line": 0.45, "ellipsis": 0.5, "sentence": 0.2, "clause": 0.1, "word": 0.0}
+_ENGLISH = re.compile(r"(?<![\[A-Za-z-])[A-Za-z]{2,}(?![^\[\]]*\])")      # not inside a [tag]
 _HARD_BREAK = re.compile(r"(\n[ \t]*\n\s*)|([ \t]*\n\s*)|(\s*(?:\.{2,}|…)\s*)")
 _SENT_END = re.compile(r"(?<=[.!?؟])\s+")
 _CLAUSE_END = re.compile(r"(?<=[،,;؛:])\s+")
@@ -179,7 +180,20 @@ def with_pause(wav: np.ndarray, sr: int, pause: float) -> np.ndarray:
     return np.concatenate([np.asarray(wav, dtype=np.float32), np.zeros(int(sr * pause), dtype=np.float32)])
 
 
+MAX_REFERENCE = 20.0    # seconds of voice the model gets to imitate; more makes it worse
 STYLE_GAP = 0.15        # silence where the tone changes inside a line, like taking a breath
+
+
+def _read(path: str, sr: int) -> np.ndarray:
+    """A clip as mono at `sr`."""
+    import soundfile as sf
+    audio, rate = sf.read(path, dtype="float32", always_2d=True)
+    audio = audio.mean(axis=1)
+    if rate != sr:
+        import torch
+        import torchaudio
+        audio = torchaudio.functional.resample(torch.from_numpy(audio), rate, sr).numpy()
+    return audio
 
 
 def _smooth(wav: np.ndarray, sr: int, gain: float) -> np.ndarray:
@@ -235,13 +249,22 @@ class DarijaTTS:
             net = load_lora_adapter(net, str(adapter))
         return cls(net)
 
-    def _prompt(self, clip: Clip):
-        """The encoded voice clip. Kept, so a long text does not encode it again for every piece."""
-        key = (clip.path, os.path.getmtime(clip.path), clip.text)
+    def _prompt(self, *clips: Clip):
+        """The encoded voice, from one clip or several in a row. Kept, so a long text does not
+        encode it again for every piece."""
+        budget = MAX_REFERENCE / len(clips)
+        key = tuple((c.path, os.path.getmtime(c.path), c.text) for c in clips)
         if key not in self._prompts:
             if len(self._prompts) >= 16:
                 self._prompts.pop(next(iter(self._prompts)))
-            self._prompts[key] = self.model.create_voice_clone_prompt(clip.path, clip.text)
+            sr = self.sampling_rate
+            audio, words = [], []
+            for clip in clips:
+                end, text = clip.upto(budget)
+                wav = _read(clip.path, sr)
+                audio += [level(wav[:int(end * sr)] if end else wav, sr), np.zeros(sr // 4, dtype=np.float32)]
+                words.append(text if text.rstrip().endswith((".", "!", "?", "؟")) else text.rstrip() + ".")
+            self._prompts[key] = self.model.create_voice_clone_prompt((np.concatenate(audio[:-1]), sr), " ".join(words))
         return self._prompts[key]
 
     def stream(self, text: str, *, voice: Speaker, language: str = "ary", normalize: bool = True,
@@ -249,8 +272,14 @@ class DarijaTTS:
         """Yield the audio piece by piece, each with the pause that follows it."""
         params = params or GenerationParams()
         sections = [part for section in parse(text) for part in _with_sounds(section, voice)]
+        # English words inside Darija: the model hears the voice speak both languages, and says each
+        # word in its own. Cutting the sentence and reading the English apart sounds worse: the cuts
+        # are heard, and one or two words alone are too short to be said well.
+        mixed = language == "ary" and any(_ENGLISH.search(section.text) for section in sections)
         for i, section in enumerate(sections):
             clip, recorded = voice.clip(language, section.style)
+            english = voice.other_language(section.style) if mixed else None
+            prompt = self._prompt(*([clip, english] if english and english is not clip else [clip]))
             style = STYLES.get(section.style, Style())
             speed = 1.0 if recorded else style.speed      # a recorded clip has its own tempo
             sound = TONE_SOUNDS.get(section.style)
@@ -266,7 +295,7 @@ class DarijaTTS:
                 if not re.search(r"\w", chunk):
                     continue
                 wav = self.model.generate(
-                    text=chunk, language=language, voice_clone_prompt=self._prompt(clip),
+                    text=chunk, language=language, voice_clone_prompt=prompt,
                     **replace(params, speed=params.speed * speed).as_kwargs())[0]
                 yield with_pause(_smooth(wav, self.sampling_rate, style.gain), self.sampling_rate, pause)
 

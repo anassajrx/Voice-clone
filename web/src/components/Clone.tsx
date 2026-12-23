@@ -11,7 +11,7 @@ import Sphere from "./Sphere";
 import { Tabs } from "./ui";
 
 const MAX_PHRASE = 15;
-const MAX_FILE = 20;
+const MAX_FILE = 12; // two of these together are what the model can use
 
 interface Piece {
   raw: Blob;
@@ -169,8 +169,13 @@ export default function Clone({
           const parts = clipOf(t, k);
           if (!parts) continue;
           const wavs = await Promise.all(parts.map(async (p) => (useClean && (await p.cleaning)) || p.raw));
-          const text = files[k] ? files[k]!.text.trim() : t.phrases.filter((p) => p.key === k).map((p) => p.text).join(" ");
-          clips.push({ key: k, wav: wavs.length > 1 ? await joinClips(wavs) : wavs[0], text });
+          if (files[k]) {
+            clips.push({ key: k, wav: wavs[0], text: files[k]!.text.trim() });
+            continue;
+          }
+          const said = t.phrases.filter((p) => p.key === k).map((p) => p.text);
+          const { wav, ends } = await joinClips(wavs);
+          clips.push({ key: k, wav, text: said.join(" "), parts: ends.map((end, i) => [end, said[i]]) });
         }
       onSaved(await saveVoice(name.trim() || "My voice", gender, clips));
     } catch (e) {
@@ -254,7 +259,7 @@ export default function Clone({
                     dir="auto"
                     rows={3}
                     value={upload.text}
-                    placeholder="Leave empty to have it written for you. Typing it yourself is more exact."
+                    placeholder="Leave empty to have it written for you. Only the first 12 seconds are used."
                     onChange={(e) => {
                       const text = e.target.value;
                       setFiles((all) => ({ ...all, [key]: { ...all[key]!, text } }));

@@ -103,8 +103,10 @@ export async function toReferenceWav(
   return { wav: encodeWav(data, sr), duration: length, peaks: computePeaks(data, 160) };
 }
 
-/** Clips recorded one by one, as a single one with a breath between them. */
-export async function joinClips(wavs: Blob[], gap = 0.25): Promise<Blob> {
+/** Clips recorded one by one, as a single one with a breath between them, and where each ends. */
+export async function joinClips(wavs: Blob[], gap = 0.25): Promise<{ wav: Blob; ends: number[] }> {
+  const ends: number[] = [];
+  let length = 0;
   const parts: Float32Array[] = [];
   let sr = 24000;
   for (const w of wavs) {
@@ -112,8 +114,10 @@ export async function joinClips(wavs: Blob[], gap = 0.25): Promise<Blob> {
     sr = b.sampleRate;
     if (parts.length) parts.push(new Float32Array(Math.round(gap * sr)));
     parts.push(mono(b));
+    length = parts.reduce((n, p) => n + p.length, 0);
+    ends.push(+(length / sr).toFixed(3));
   }
-  return encodeWav(concat(parts), sr);
+  return { wav: encodeWav(concat(parts), sr), ends };
 }
 
 export function formatTime(s: number): string {

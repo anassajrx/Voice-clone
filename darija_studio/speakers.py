@@ -36,6 +36,14 @@ _ID = re.compile(r"mine_[0-9a-f]{12}")
 class Clip:
     path: str
     text: str
+    parts: Tuple[Tuple[float, str], ...] = ()     # its sentences: (second where each one ends, words)
+
+    def upto(self, seconds: float) -> Tuple[Optional[float], str]:
+        """The first sentences that fit in `seconds`: (where to cut, their words). At least one."""
+        fits = [p for p in self.parts if p[0] <= seconds] or list(self.parts[:1])
+        if not fits or len(fits) == len(self.parts):
+            return None, self.text
+        return fits[-1][0], " ".join(words for _, words in fits)
 
 
 @dataclass
@@ -57,6 +65,13 @@ class Speaker:
             if key in self.clips:
                 return self.clips[key], False
         raise KeyError(self.speaker_id)
+
+    def other_language(self, style: Optional[str] = None) -> Optional[Clip]:
+        """The voice speaking English, in the same tone if it was recorded."""
+        for key in (f"{style}_en", f"{NEAREST.get(style)}_en", "en"):
+            if key in self.clips:
+                return self.clips[key]
+        return None
 
     @property
     def main(self) -> Clip:
@@ -82,7 +97,10 @@ class SpeakerRegistry:
         for meta in sorted(self.user_dir.glob("mine_*.json"), key=os.path.getmtime, reverse=True):
             v = json.loads(meta.read_text(encoding="utf-8"))
             if "clips" in v:
-                clips = {k: Clip(str(self.user_dir / f"{meta.stem}.{k}.wav"), text) for k, text in v["clips"].items()}
+                parts = v.get("parts", {})
+                clips = {k: Clip(str(self.user_dir / f"{meta.stem}.{k}.wav"), text,
+                                 tuple((float(end), words) for end, words in parts.get(k, ())))
+                         for k, text in v["clips"].items()}
             else:                       # saved by the first version of the studio: one Darija clip
                 clips = {"ary": Clip(str(meta.with_suffix(".wav")), v["reference_text"])}
             clips = {k: c for k, c in clips.items() if os.path.exists(c.path)}
@@ -107,7 +125,8 @@ class SpeakerRegistry:
             shutil.copyfile(clip.path, self.user_dir / f"{speaker_id}.{key}.wav")
         # The json is written last: a voice without it is ignored.
         (self.user_dir / f"{speaker_id}.json").write_text(json.dumps(
-            {"name": name, "gender": gender, "clips": {k: c.text for k, c in clips.items()}},
+            {"name": name, "gender": gender, "clips": {k: c.text for k, c in clips.items()},
+             "parts": {k: c.parts for k, c in clips.items() if c.parts}},
             ensure_ascii=False), encoding="utf-8")
         return self.get(speaker_id)
 

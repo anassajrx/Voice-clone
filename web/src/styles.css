@@ -434,6 +434,13 @@ small {
   display: flex;
   gap: 16px;
 }
+i.gap {
+  width: 6px;
+}
+.chip bdi {
+  font-weight: 500;
+  color: var(--ink);
+}
 .tone-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -1082,6 +1089,15 @@ small {
   }
   .editor-top .tabs button {
     padding: 0 11px;
+  }
+  .editor-tools .text-btn {
+    padding: 8px;
+  }
+  .editor-tools {
+    gap: 4px;
+  }
+  .editor-tools span {
+    display: none;
   }
   .tray {
     flex-wrap: nowrap;

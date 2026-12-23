@@ -1,5 +1,5 @@
 import { Copy, Eraser, PenLine, Shuffle, Sparkles, Square, Tag } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { addTashkeel, type Language } from "../api";
 import { align, bare, direction, forOtherApps, moveCaret, tidy } from "../bidi";
 import { DIACRITICS_RE, MARKS, TAGS } from "../data";
@@ -8,6 +8,17 @@ import { Tabs } from "./ui";
 const LETTER = /[ء-ي]/;
 const MARK = /[ً-ْٰ]/;
 const SHADDA = "ّ";
+const WORDS = /[ء-ْٰ]+/g;
+
+/** The Arabic words touched by the caret or the selection. */
+const wordsAt = (text: string, [start, end]: [number, number]) =>
+  [...text.matchAll(WORDS)].filter((m) => LETTER.test(m[0]) && m.index <= end && m.index + m[0].length >= start && (start === end || (m.index < end && m.index + m[0].length > start)));
+
+/** `text` with only its words number `which` changed. */
+const changeWords = (text: string, which: Set<number>, change: (word: string, i: number) => string) => {
+  let i = -1;
+  return text.replace(WORDS, (w) => (which.has(++i) ? change(w, i) : w));
+};
 
 /** The text again, behind the textarea, with its [tags] marked. */
 function highlight(text: string): ReactNode[] {
@@ -45,7 +56,8 @@ export default function Editor({
 }) {
   const ta = useRef<HTMLTextAreaElement>(null);
   const [tray, setTray] = useState<"tags" | "marks" | null>("tags");
-  const [marking, setMarking] = useState(false);
+  const [marking, setMarking] = useState<"all" | "word" | null>(null);
+  const [range, setRange] = useState<[number, number]>([0, 0]); // caret or selection
 
   // the page grows with the text
   useLayoutEffect(() => {
@@ -53,6 +65,17 @@ export default function Editor({
     el.style.height = "auto";
     el.style.height = `${Math.max(240, el.scrollHeight)}px`;
   }, [text]);
+
+  useEffect(() => {
+    const read = () => {
+      const el = ta.current;
+      if (el && document.activeElement === el) setRange((r) => (r[0] === el.selectionStart && r[1] === el.selectionEnd ? r : [el.selectionStart, el.selectionEnd]));
+    };
+    // Browsers differ on whether a text field reports its own caret, so listen to all three.
+    const events = ["selectionchange", "keyup", "pointerup"];
+    events.forEach((e) => document.addEventListener(e, read, true));
+    return () => events.forEach((e) => document.removeEventListener(e, read, true));
+  }, []);
 
   const caretAt = useRef<number | null>(null);
   const [, redraw] = useState(0);
@@ -114,17 +137,33 @@ export default function Editor({
     setWithCaret(text.slice(0, start) + next + text.slice(pos), start + next.length);
   };
 
-  const tashkeel = async () => {
+  const all = text.match(WORDS) ?? [];
+  const picked = wordsAt(text, range);
+  const pickedNo = new Set([...text.matchAll(WORDS)].flatMap((m, i) => (picked.some((w) => w.index === m.index) ? [i] : [])));
+
+  /** Mark the whole text, or only the words at the caret. Those are marked again if they already
+   *  were, and the whole text is still sent, because the right vowels depend on the sentence. */
+  const tashkeel = async (only?: Set<number>) => {
     if (marking || !LETTER.test(text)) return;
-    setMarking(true);
+    setMarking(only ? "word" : "all");
     try {
-      onText(align(await addTashkeel(bare(text))));
-      setTray("marks");
+      const asked = only ? changeWords(text, only, (w) => w.replace(DIACRITICS_RE, "")) : text;
+      const marked = (await addTashkeel(bare(asked))).match(WORDS) ?? [];
+      if (marked.length !== all.length) throw new Error("The tashkeel did not match the text. Try again.");
+      const target = only ?? new Set(all.keys());
+      const next = changeWords(text, target, (_, i) => marked[i]);
+      if (next === text) onToast("info", only ? "Nothing to change in that word" : "Every word already has its marks");
+      setWithCaret(next, only && picked.length ? picked[0].index + marked[[...only][0]].length : next.length);
     } catch (e) {
       onToast("error", (e as Error).message);
     } finally {
-      setMarking(false);
+      setMarking(null);
     }
+  };
+
+  const clearMarks = (only?: Set<number>) => {
+    const next = only ? changeWords(text, only, (w) => w.replace(DIACRITICS_RE, "")) : text.replace(DIACRITICS_RE, "");
+    setWithCaret(next, only && picked.length ? picked[0].index : 0);
   };
 
   const example = () => {
@@ -147,13 +186,13 @@ export default function Editor({
           ]}
         />
         <span className="editor-tools">
-          <button className="text-btn" onClick={() => void copy()} disabled={!bare(text)} title="Copy with Arabic and English in the right order, for any app">
+          <button className="text-btn" aria-label="Copy" onClick={() => void copy()} disabled={!bare(text)} title="Copy with Arabic and English in the right order, for any app">
             <Copy size={14} />
-            Copy
+            <span>Copy</span>
           </button>
-          <button className="text-btn" onClick={example} disabled={!examples.length}>
+          <button className="text-btn" aria-label="Example" title="Try an example" onClick={example} disabled={!examples.length}>
             <Shuffle size={14} />
-            Example
+            <span>Example</span>
           </button>
         </span>
       </div>
@@ -168,7 +207,7 @@ export default function Editor({
           dir={direction(text)}
           spellCheck={false}
           value={text}
-          disabled={marking}
+          disabled={!!marking}
           aria-label="Script"
           placeholder={language === "en" ? "Write what you want to hear…" : "كتب هنا شنو بغيتي تسمع، and mix in English…"}
           onChange={(e) => type(e.target.value, e.target.selectionStart, (e.nativeEvent as InputEvent).isComposing)}
@@ -198,14 +237,30 @@ export default function Editor({
         </div>
       )}
       {tray === "marks" && language === "ary" && (
-        <div className="tray" role="toolbar" aria-label="Tashkeel marks">
+        <div className="tray" role="toolbar" aria-label="Tashkeel">
+          {canTashkeel && (
+            <>
+              <button className="chip" onMouseDown={keepFocus} onClick={() => void tashkeel()} disabled={!!marking || !all.length}>
+                {marking === "all" ? <span className="spinner" /> : <Sparkles size={13} />}
+                All the text
+              </button>
+              <button className="chip" onMouseDown={keepFocus} onClick={() => void tashkeel(pickedNo)} disabled={!!marking || !picked.length} title="Click a word in the text, or select a few">
+                {marking === "word" ? <span className="spinner" /> : <Sparkles size={13} />}
+                {picked.length > 1 ? `${picked.length} selected words` : picked.length ? <>This word <bdi>{picked[0][0]}</bdi></> : "Click a word"}
+              </button>
+              <i className="gap" />
+            </>
+          )}
           {MARKS.map((m) => (
             <button key={m.char} className="chip mark" title={m.name} aria-label={m.name} onMouseDown={keepFocus} onClick={() => applyMark(m.char)}>
               {"◌" + m.char}
             </button>
           ))}
-          <button className="chip gap" onMouseDown={keepFocus} onClick={() => onText(text.replace(DIACRITICS_RE, ""))} disabled={!MARK.test(text)}>
+          <button className="chip gap" onMouseDown={keepFocus} onClick={() => clearMarks(pickedNo)} disabled={!picked.some((w) => MARK.test(w[0]))}>
             <Eraser size={13} />
+            {picked.length > 1 ? "Clear selected" : "Clear word"}
+          </button>
+          <button className="chip" onMouseDown={keepFocus} onClick={() => clearMarks()} disabled={!MARK.test(text)}>
             Clear all
           </button>
         </div>
@@ -217,18 +272,10 @@ export default function Editor({
           Tags
         </button>
         {language === "ary" && (
-          <>
-            <button className="pill ghost" aria-pressed={tray === "marks"} onClick={() => setTray(tray === "marks" ? null : "marks")}>
-              <PenLine size={14} />
-              Marks
-            </button>
-            {canTashkeel && (
-              <button className="pill ghost" onClick={() => void tashkeel()} disabled={marking}>
-                {marking ? <span className="spinner" /> : <Sparkles size={14} />}
-                Add tashkeel
-              </button>
-            )}
-          </>
+          <button className="pill ghost" aria-pressed={tray === "marks"} onClick={() => setTray(tray === "marks" ? null : "marks")}>
+            <PenLine size={14} />
+            Tashkeel
+          </button>
         )}
         <span className={`count${bare(text).length > maxChars ? " over" : ""}`}>
           {bare(text).length.toLocaleString("en")} / {maxChars.toLocaleString("en")}

@@ -1,7 +1,13 @@
 """Voices: the ones shipped in ``voices/`` and the ones the user saves.
 
-A voice is a short clip plus the exact words said in it. User voices live in a folder of
-their own (Google Drive on Colab), as ``<id>.wav`` + ``<id>.json``, so they survive restarts.
+A voice is a set of short clips, each with the exact words said in it:
+
+* ``ary`` and ``en``: the voice speaking Darija and English. Each language is read with its own
+  clip, so English comes out with the accent the person has in English.
+* ``energetic``, ``dramatic``, ``calm``: optional, used by the tags of the same name.
+
+User voices live in a folder of their own (Google Drive on Colab), as ``<id>.json`` plus one
+wav per clip, so they survive restarts.
 
 Adapted from VoiceTut-TTS (Apache-2.0, Mohammed Aly).
 """
@@ -13,12 +19,21 @@ import os
 import re
 import shutil
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 BUILT_IN_DIR = Path(__file__).resolve().parent / "voices"
+LANGUAGE_CLIPS = ("ary", "en")
+STYLE_CLIPS = ("energetic", "dramatic", "calm")
+CLIPS = LANGUAGE_CLIPS + STYLE_CLIPS
 _ID = re.compile(r"mine_[0-9a-f]{12}")
+
+
+@dataclass
+class Clip:
+    path: str
+    text: str
 
 
 @dataclass
@@ -26,52 +41,52 @@ class Speaker:
     speaker_id: str
     name: str
     gender: str
-    tag: str
-    reference_text: str
-    audio_path: str
+    clips: Dict[str, Clip]
     mine: bool = False
+
+    def clip(self, language: str, style: Optional[str] = None) -> Tuple[Clip, bool]:
+        """The clip to imitate, and whether it was recorded in `style`."""
+        if style in self.clips:
+            return self.clips[style], True
+        for key in (language, *LANGUAGE_CLIPS):
+            if key in self.clips:
+                return self.clips[key], False
+        raise KeyError(self.speaker_id)
+
+    @property
+    def main(self) -> Clip:
+        return self.clip("ary")[0]
 
     def to_public(self) -> dict:
         """What the web UI needs (the audio is served separately)."""
-        d = asdict(self)
-        del d["audio_path"]
-        return d
-
-
-# Arabic names of VoiceTut's Egyptian voices.
-_EGYPTIAN = {
-    "Ahmed": "أحمد", "Ali": "علي", "Hassan": "حسن", "Karim": "كريم", "Mahmoud": "محمود",
-    "Mohammed": "محمد", "Mostafa": "مصطفى", "Ramy": "رامي", "Shaker": "شاكر", "Tareq": "طارق",
-    "Yehia": "يحيى", "Youssef": "يوسف", "Hadeer": "هدير", "Hanan": "حنان", "Mariam": "مريم",
-    "Rana": "رنا", "Sarah": "سارة", "Yasmin": "ياسمين", "Yara": "يارا",
-}
+        return {"speaker_id": self.speaker_id, "name": self.name, "gender": self.gender,
+                "clips": [k for k in CLIPS if k in self.clips], "mine": self.mine}
 
 
 class SpeakerRegistry:
-    def __init__(self, user_dir: str, extra_voices: Optional[str] = None):
+    def __init__(self, user_dir: str):
         self.user_dir = Path(user_dir)
         built_in = json.loads((BUILT_IN_DIR / "voices.json").read_text(encoding="utf-8"))
-        self._built_in = [Speaker(audio_path=str(BUILT_IN_DIR / f"{v['speaker_id']}.wav"), **v) for v in built_in]
-        if extra_voices:
-            folder = Path(extra_voices).parent
-            for v in json.loads(Path(extra_voices).read_text(encoding="utf-8")):
-                self._built_in.append(Speaker(
-                    v["speaker_id"], _EGYPTIAN.get(v["speaker_name"], v["speaker_name"]), v["gender"], "مصري",
-                    v["reference_text"], str(folder / os.path.basename(v["audio_path"]))))
+        self._built_in = [Speaker(v["speaker_id"], v["name"], v["gender"], {
+            v["language"]: Clip(str(BUILT_IN_DIR / f"{v['speaker_id']}.wav"), v["text"])}) for v in built_in]
 
     def _mine(self) -> List[Speaker]:
         if not self.user_dir.is_dir():
             return []
         out = []
-        for meta in sorted(self.user_dir.glob("mine_*.json"), key=os.path.getmtime):
-            wav = meta.with_suffix(".wav")
-            if wav.exists():
-                v = json.loads(meta.read_text(encoding="utf-8"))
-                out.append(Speaker(meta.stem, v["name"], v["gender"], "صوتي", v["reference_text"], str(wav), mine=True))
+        for meta in sorted(self.user_dir.glob("mine_*.json"), key=os.path.getmtime, reverse=True):
+            v = json.loads(meta.read_text(encoding="utf-8"))
+            if "clips" in v:
+                clips = {k: Clip(str(self.user_dir / f"{meta.stem}.{k}.wav"), text) for k, text in v["clips"].items()}
+            else:                       # saved by the first version of the studio: one Darija clip
+                clips = {"ary": Clip(str(meta.with_suffix(".wav")), v["reference_text"])}
+            clips = {k: c for k, c in clips.items() if os.path.exists(c.path)}
+            if any(k in clips for k in LANGUAGE_CLIPS):
+                out.append(Speaker(meta.stem, v["name"], v["gender"], clips, mine=True))
         return out
 
     def all(self) -> List[Speaker]:
-        """The user's voices first, then the built-in ones."""
+        """The user's voices first, newest first, then the built-in ones."""
         return self._mine() + self._built_in
 
     def get(self, speaker_id: str) -> Speaker:
@@ -80,13 +95,15 @@ class SpeakerRegistry:
                 return s
         raise KeyError(speaker_id)
 
-    def save(self, name: str, gender: str, wav_path: str, reference_text: str) -> Speaker:
+    def save(self, name: str, gender: str, clips: Dict[str, Clip]) -> Speaker:
         self.user_dir.mkdir(parents=True, exist_ok=True)
         speaker_id = f"mine_{uuid.uuid4().hex[:12]}"
-        shutil.copyfile(wav_path, self.user_dir / f"{speaker_id}.wav")
+        for key, clip in clips.items():
+            shutil.copyfile(clip.path, self.user_dir / f"{speaker_id}.{key}.wav")
         # The json is written last: a voice without it is ignored.
         (self.user_dir / f"{speaker_id}.json").write_text(json.dumps(
-            {"name": name, "gender": gender, "reference_text": reference_text}, ensure_ascii=False), encoding="utf-8")
+            {"name": name, "gender": gender, "clips": {k: c.text for k, c in clips.items()}},
+            ensure_ascii=False), encoding="utf-8")
         return self.get(speaker_id)
 
     def delete(self, speaker_id: str) -> None:
@@ -95,7 +112,5 @@ class SpeakerRegistry:
         if not _ID.fullmatch(speaker_id) or not (self.user_dir / f"{speaker_id}.json").exists():
             raise KeyError(speaker_id)
         (self.user_dir / "removed").mkdir(exist_ok=True)
-        for suffix in (".json", ".wav"):
-            path = self.user_dir / f"{speaker_id}{suffix}"
-            if path.exists():
-                path.rename(self.user_dir / "removed" / path.name)
+        for path in list(self.user_dir.glob(f"{speaker_id}.*")):
+            path.rename(self.user_dir / "removed" / path.name)

@@ -1,24 +1,33 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertCircle, CheckCircle2, Info as InfoIcon, Square } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, Info as InfoIcon, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getInfo, streamSynth, synthesize, type Info, type Language, type Metrics, type SynthRequest } from "./api";
-import { audioContext, concat, decode, encodeWav, engine, mono } from "./audio";
-import Editor, { type EditorHandle } from "./components/Editor";
-import { Header, Hero } from "./components/Header";
-import Output, { type HistoryItem, type RunState } from "./components/Output";
+import { audioContext, concat, decode, encodeWav, engine, formatTime, mono } from "./audio";
+import Clone from "./components/Clone";
+import Editor from "./components/Editor";
+import Player from "./components/Player";
 import Settings, { DEFAULT_PARAMS, type Params } from "./components/Settings";
-import { Segmented } from "./components/ui";
-import Voices from "./components/Voices";
-import { stopPreview, useToasts } from "./hooks";
+import Sphere from "./components/Sphere";
+import VoiceRow from "./components/VoiceRow";
+import { direction } from "./data";
+import { stopPreview, useEngine, useToasts } from "./hooks";
 
-type GenMode = "generate" | "stream";
+interface Item {
+  id: number;
+  text: string;
+  voiceId: string;
+  voice: string;
+  duration: number;
+  audio: ArrayBuffer;
+  took: number;
+}
 
-const FIRST_TEXT = "بصراحة، هاد الفكرة عجباتني بزاف، وغادي نبداو نخدمو عليها من غدا.";
+const FIRST_TEXT = "[energetic] واش عارف بلي تقدر تصاوب voice over بصوتك نتا؟ [pause]\nهاد ال AI tool كتقرا الدارجة وال English بجوج، وفابور.";
 
 function loadParams(): Params {
   try {
     const p = JSON.parse(localStorage.getItem("studio-params") || "null");
-    if (p && typeof p.numStep === "number") return { ...DEFAULT_PARAMS, ...p };
+    if (p && typeof p.numStep === "number") return { ...DEFAULT_PARAMS, ...p, speed: Math.max(0.7, Math.min(1.4, p.speed || 1)) };
   } catch {
     /* ignore */
   }
@@ -36,17 +45,16 @@ export default function App() {
   const [speaker, setSpeaker] = useState<string | null>(null);
   const [model, setModel] = useState("");
   const [params, setParams] = useState<Params>(loadParams);
-  const [genMode, setGenMode] = useState<GenMode>("generate");
+  const [live, setLive] = useState(false);
+  const [cloning, setCloning] = useState(false);
 
-  const [run, setRun] = useState<RunState>("idle");
-  const [metrics, setMetrics] = useState<Metrics | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [currentId, setCurrentId] = useState<number | null>(null);
-  const [voiceLabel, setVoiceLabel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<Item[]>([]);
+  const [current, setCurrent] = useState<{ id: number | null; voiceId: string; voice: string; note: string } | null>(null);
+  const mode = useEngine().mode;
 
   const abort = useRef<AbortController | null>(null);
-  const editor = useRef<EditorHandle>(null);
-  const editorWrap = useRef<HTMLDivElement>(null);
+  const studio = useRef<HTMLDivElement>(null);
 
   // ---- server info (retries until the server answers)
   useEffect(() => {
@@ -92,7 +100,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (e.code !== "Space" || t.closest("textarea, input, button, [role=slider], [role=option], a")) return;
+      if (e.code !== "Space" || t.closest("textarea, input, button, [role=slider], [role=dialog], a")) return;
       const mode = engine.getState().mode;
       if (mode !== "ready" && mode !== "streaming") return;
       e.preventDefault();
@@ -102,86 +110,73 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const busy = run === "busy";
   const maxChars = info?.max_chars ?? 3000;
 
-  const addHistory = (audio: ArrayBuffer, m: Metrics, duration: number, voice: string, t: string) => {
+  const keep = (audio: ArrayBuffer, m: Metrics, duration: number, voiceId: string, voice: string, t: string) => {
     const id = Date.now();
-    setHistory((h) => [{ id, text: t, voice, duration, audio, metrics: m }, ...h].slice(0, 6));
-    setCurrentId(id);
+    setHistory((h) => [{ id, text: t, voiceId, voice, duration, audio, took: m.total }, ...h].slice(0, 12));
+    setCurrent({ id, voiceId, voice, note: `Made in ${m.total.toFixed(1)} s` });
   };
 
   const generate = async () => {
     if (busy) return;
     const t = text.trim();
-    if (!t) return push("info", "كتب شي نص هو الأول");
-    if (t.length > maxChars) return push("error", `النص طويل بزاف، الحد هو ${maxChars} حرف`);
-    if (!info) return push("error", "الموديل باقي كيتحل، تسنى شوية");
-    if (!speaker) return push("info", "ختار شي صوت");
+    if (!t) return push("info", "Write something first");
+    if (t.length > maxChars) return push("error", `That is too long. The limit is ${maxChars} characters.`);
+    if (!info) return push("error", "The model is still loading");
+    const voice = info.speakers.find((s) => s.speaker_id === speaker);
+    if (!voice) return push("info", "Choose a voice");
 
     stopPreview();
     audioContext(); // unlock audio inside the click gesture
-    const req: SynthRequest = { text: t, language, speaker, model, ...params };
-    const voice = info.speakers.find((s) => s.speaker_id === speaker)?.name ?? "";
-    setRun("busy");
-    setMetrics(null);
-    setVoiceLabel(voice);
+    const req: SynthRequest = { text: t, language, speaker: voice.speaker_id, model, ...params, tashkeel: params.tashkeel && info.tashkeel };
+    setBusy(true);
+    setCurrent({ id: null, voiceId: voice.speaker_id, voice: voice.name, note: "Generating" });
+    engine.setLoading();
 
-    if (genMode === "generate") {
-      engine.setLoading();
+    if (!live) {
       try {
-        const { audio, metrics: m } = await synthesize(req);
+        const { audio, metrics } = await synthesize(req);
         await engine.load(audio);
-        setMetrics(m);
-        addHistory(audio, m, m.audio, voice, t);
-        setRun("ready");
+        keep(audio, metrics, metrics.audio, voice.speaker_id, voice.name, t);
       } catch (e) {
         engine.reset();
-        setRun("error");
         push("error", (e as Error).message);
+      } finally {
+        setBusy(false);
       }
       return;
     }
 
-    // streaming
     const ac = new AbortController();
     abort.current = ac;
     const parts: ArrayBuffer[] = [];
     let last: Metrics | null = null;
-    engine.setLoading();
     try {
-      let first = true;
-      for await (const { audio, metrics: m } of streamSynth(req, ac.signal)) {
-        if (first) {
-          engine.beginStream();
-          first = false;
-        }
+      for await (const { audio, metrics } of streamSynth(req, ac.signal)) {
+        if (!parts.length) engine.beginStream();
         parts.push(audio);
-        last = m;
-        setMetrics(m);
+        last = metrics;
         await engine.pushChunk(audio);
       }
       engine.endStream({ cancelled: ac.signal.aborted });
       if (!parts.length) {
-        if (!ac.signal.aborted) throw new Error("ما رجع حتى صوت من السيرفر");
+        if (!ac.signal.aborted) throw new Error("The server sent no audio");
         engine.reset();
-        setRun("idle");
         return;
       }
-      setRun(ac.signal.aborted ? "idle" : "ready");
-      // keep a stitched copy in the history list
+      // keep a stitched copy in the history
       const decoded = await Promise.all(parts.map(decode));
       const sr = decoded[0].sampleRate;
       const all = concat(decoded.map(mono));
-      const wav = await encodeWav(all, sr).arrayBuffer();
-      addHistory(wav, last!, all.length / sr, voice, t);
+      keep(await encodeWav(all, sr).arrayBuffer(), last!, all.length / sr, voice.speaker_id, voice.name, t);
     } catch (e) {
       engine.endStream({ cancelled: true });
       if (!parts.length) engine.reset();
-      setRun("error");
       push("error", (e as Error).message);
     } finally {
       abort.current = null;
+      setBusy(false);
     }
   };
 
@@ -190,102 +185,142 @@ export default function App() {
     engine.endStream({ cancelled: true });
   };
 
-  const pick = async (h: HistoryItem) => {
+  const replay = async (h: Item) => {
+    if (busy) return;
     stopPreview();
-    setCurrentId(h.id);
-    setMetrics(h.metrics);
-    setVoiceLabel(h.voice);
-    setRun("ready");
+    setCurrent({ id: h.id, voiceId: h.voiceId, voice: h.voice, note: `Made in ${h.took.toFixed(1)} s` });
     await engine.load(h.audio);
   };
 
-  const busyLabel = genMode === "stream" ? "كتوجد الجملة الأولى…" : "كيوجد الصوت…";
+  const download = (h: Item) => {
+    const url = URL.createObjectURL(new Blob([h.audio], { type: "audio/wav" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `darija-studio-${h.id}.wav`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const status = offline ? "Offline, retrying" : !info ? "Connecting" : info.mock ? "Preview, no model" : info.device.startsWith("cuda") ? "GPU ready" : "Running on CPU, slow";
 
   return (
     <>
-      <Header info={info} offline={offline} />
       <div className="shell">
-        <Hero />
+        <header className="nav">
+          <a className="wordmark" href="./">
+            Darija Studio
+          </a>
+          <span className="mono status">
+            <i data-on={(!!info && !offline) || undefined} />
+            {status}
+          </span>
+          <button className="pill solid" onClick={() => setCloning(true)} disabled={!info}>
+            Clone your voice
+          </button>
+        </header>
 
-        <motion.div className="layout" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, delay: 0.25 }}>
-          <main className="col" ref={editorWrap} style={{ scrollMarginTop: 90 }}>
-            <Editor
-              ref={editor}
-              text={text}
-              onText={setText}
-              language={language}
-              onLanguage={setLanguage}
-              maxChars={maxChars}
-              examples={info?.examples[language] ?? [FIRST_TEXT]}
-              onSubmit={generate}
-              onToast={push}
-            />
+        <section className="hero">
+          <h1>
+            Your voice,
+            <br />
+            in Darija and English
+          </h1>
+          <div>
+            <p>Record yourself once. Then write a script, mix in all the English you want, and hear yourself read it.</p>
+            <button className="pill solid" onClick={() => studio.current?.scrollIntoView({ behavior: "smooth" })}>
+              Write a script
+            </button>
+            <button className="pill outline" onClick={() => setCloning(true)} disabled={!info}>
+              Clone your voice
+            </button>
+          </div>
+        </section>
 
-            <div className="gen-bar">
-              <Segmented
-                label="كيفاش يخرج الصوت"
-                value={genMode}
-                onChange={setGenMode}
-                options={[
-                  { value: "generate", label: "كامل" },
-                  { value: "stream", label: "جملة بجملة" },
-                ]}
-              />
-              <AnimatePresence mode="wait" initial={false}>
-                {busy && genMode === "stream" ? (
-                  <motion.button key="stop" className="btn" onClick={stop} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}>
-                    <Square size={14} fill="currentColor" />
-                    وقف
-                  </motion.button>
-                ) : null}
-              </AnimatePresence>
-              <button className="btn aurora" onClick={generate} disabled={busy || !info}>
-                {busy && <span className="spinner" />}
-                {busy ? "كيوجد…" : "سمع الصوت"}
-              </button>
-            </div>
+        <section className="panel" aria-label="Voices">
+          <VoiceRow
+            speakers={info?.speakers ?? []}
+            selected={speaker}
+            onSelect={setSpeaker}
+            onClone={() => info && setCloning(true)}
+            onDeleted={() => void refreshVoices()}
+            onToast={push}
+          />
+        </section>
 
-            <Output
-              run={run}
-              busyLabel={busyLabel}
-              metrics={metrics}
-              voiceLabel={voiceLabel}
-              history={history}
-              currentId={currentId}
-              onPick={pick}
-            />
-          </main>
+        <div className="studio" ref={studio}>
+          <Editor
+            text={text}
+            onText={setText}
+            language={language}
+            onLanguage={setLanguage}
+            maxChars={maxChars}
+            examples={info?.examples[language] ?? []}
+            canTashkeel={!!info?.tashkeel}
+            busy={busy}
+            canStop={live}
+            ready={!!info}
+            onGenerate={() => void generate()}
+            onStop={stop}
+            onToast={push}
+          />
+          <Settings info={info} model={model} onModel={setModel} value={params} onChange={setParams} live={live} onLive={setLive} />
+        </div>
 
-          <aside className="col side">
-            <Voices speakers={info?.speakers ?? []} speaker={speaker} onSpeaker={setSpeaker} onChanged={refreshVoices} onToast={push} />
-            <Settings models={info?.models ?? []} model={model} onModel={setModel} value={params} onChange={setParams} />
-          </aside>
-        </motion.div>
+        {history.length > 0 && (
+          <section className="history">
+            <h2>History</h2>
+            <ol>
+              {history.map((h) => (
+                <li key={h.id} aria-current={h.id === current?.id || undefined}>
+                  <button className="history-play" onClick={() => void replay(h)} disabled={busy} aria-label={`Play: ${h.text.slice(0, 60)}`}>
+                    <Sphere id={h.voiceId} size={36}>
+                      <Play size={12} fill="currentColor" />
+                    </Sphere>
+                    <span dir={direction(h.text)}>{h.text}</span>
+                    <small dir="auto">{h.voice}</small>
+                    <small className="mono">{formatTime(h.duration)}</small>
+                  </button>
+                  <button className="round" onClick={() => download(h)} aria-label="Download">
+                    <Download size={15} />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
 
+        <footer className="footer">
+          <span>
+            Built on <a href="https://github.com/k2-fsa/OmniVoice">OmniVoice</a> and <a href="https://github.com/MohammedAly22/VoiceTuT-TTS">VoiceTuT-TTS</a>
+          </span>
+          <span>The models are for non-commercial use</span>
+        </footer>
       </div>
 
-      <footer className="footer">
-        <p className="giant" aria-hidden>
-          دارجة
-        </p>
-        <p>
-          مبني على <a href="https://github.com/k2-fsa/OmniVoice">OmniVoice</a> و <a href="https://github.com/MohammedAly22/VoiceTuT-TTS">VoiceTuT-TTS</a>. الموديلات للاستعمال غير التجاري.
-        </p>
-      </footer>
+      <AnimatePresence>
+        {mode !== "empty" && current && <Player key="player" voiceId={current.voiceId} voiceName={current.voice} note={current.note} />}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {cloning && (
+          <Clone
+            onClose={() => setCloning(false)}
+            onToast={push}
+            onSaved={(id) => {
+              setCloning(false);
+              push("ok", "Your voice is ready");
+              void refreshVoices().then(() => setSpeaker(id));
+            }}
+          />
+        )}
+      </AnimatePresence>
 
       <div className="toasts" aria-live="polite">
         <AnimatePresence>
           {toasts.map((t) => (
-            <motion.div
-              key={t.id}
-              layout
-              className={`toast ${t.kind}`}
-              initial={{ opacity: 0, y: 16, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.96 }}
-            >
-              {t.kind === "error" ? <AlertCircle size={17} /> : t.kind === "ok" ? <CheckCircle2 size={17} /> : <InfoIcon size={17} />}
-              <span>{t.text}</span>
+            <motion.div key={t.id} layout className="toast" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }}>
+              {t.kind === "error" ? <AlertCircle size={16} /> : t.kind === "ok" ? <CheckCircle2 size={16} /> : <InfoIcon size={16} />}
+              <span dir="auto">{t.text}</span>
             </motion.div>
           ))}
         </AnimatePresence>

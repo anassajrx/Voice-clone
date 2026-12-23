@@ -1,7 +1,7 @@
 """
-Speech engine: OmniVoice, plus Darija text normalization, voices and streaming.
+Speech engine: OmniVoice, plus Darija text normalization, tags, voices and streaming.
 
-Long text is split at sentences and pauses, and each piece is generated on its own, so
+Long text is split at tags, sentences and pauses, and each piece is generated on its own, so
 ``stream`` can hand over audio as soon as the first piece is ready.
 
 Adapted from VoiceTut-TTS (Apache-2.0, Mohammed Aly).
@@ -12,16 +12,18 @@ from __future__ import annotations
 import logging
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
-from .normalization import ArabicNormalizer
+from .normalization import ArabicNormalizer, strip_diacritics
+from .speakers import Clip, Speaker
+from .tags import STYLES, Style, parse
 
 log = logging.getLogger("darija_studio")
 
-LANGUAGES = ("ary", "arb", "en")        # Darija, Fusha, English
+LANGUAGES = ("ary", "en")        # Darija (with English words in it), English
 
 # The models the studio offers: id -> (name in the UI, Hugging Face repo). The first is the default.
 MODELS = {
@@ -67,21 +69,26 @@ _SENT_END = re.compile(r"(?<=[.!?؟])\s+")
 _CLAUSE_END = re.compile(r"(?<=[،,;؛:])\s+")
 
 
+def _len(text: str) -> int:
+    """Length as spoken: tashkeel takes no time."""
+    return len(strip_diacritics(text))
+
+
 def _split_long(seg: str, budget: int) -> List[Tuple[str, float]]:
     """Break one paragraph-piece into units no longer than `budget` characters:
     sentences first, then clauses, then words. Each unit carries the pause after it."""
     units: List[Tuple[str, float]] = []
     for sent in (s for s in _SENT_END.split(seg) if s.strip()):
-        if len(sent) <= budget:
+        if _len(sent) <= budget:
             units.append((sent, PAUSES["sentence"]))
             continue
         for clause in (c for c in _CLAUSE_END.split(sent) if c.strip()):
-            if len(clause) <= budget:
+            if _len(clause) <= budget:
                 units.append((clause, PAUSES["clause"]))
                 continue
             buf = ""
             for word in clause.split():
-                if buf and len(buf) + 1 + len(word) > budget:
+                if buf and _len(buf) + 1 + _len(word) > budget:
                     units.append((buf, PAUSES["word"]))
                     buf = word
                 else:
@@ -93,9 +100,9 @@ def _split_long(seg: str, budget: int) -> List[Tuple[str, float]]:
 
 def _is_fragment(seg: str, min_chars: int) -> bool:
     """Too short to synthesize alone: unfinished bits ("فاا", "كل ده") and very short lines."""
-    if len(seg) < 8:
+    if _len(seg) < 8:
         return True
-    return len(seg) < min_chars and not seg.rstrip().endswith((".", "!", "?", "؟"))
+    return _len(seg) < min_chars and not seg.rstrip().endswith((".", "!", "?", "؟"))
 
 
 def _join(a: str, b: str) -> str:
@@ -104,7 +111,7 @@ def _join(a: str, b: str) -> str:
 
 
 def plan_chunks(text: str, first_max: int = 110, max_chars: int = 220,
-                min_chars: int = 25) -> List[Tuple[str, float]]:
+                min_chars: int = 25, last_pause: float = 0.0) -> List[Tuple[str, float]]:
     """Plan synthesis chunks by character budget, honouring the writer's pauses.
 
     * Blank lines, line breaks and ellipses ("...", "…") are pauses: they end a chunk and
@@ -115,7 +122,7 @@ def plan_chunks(text: str, first_max: int = 110, max_chars: int = 220,
     * Fragments shorter than `min_chars` (e.g. "فاا...") are merged into the next chunk
       with a comma, because tiny generations sound unnatural.
 
-    Returns ``[(chunk_text, pause_seconds_after), ...]``; the last pause is 0.
+    Returns ``[(chunk_text, pause_seconds_after), ...]``; the last pause is `last_pause`.
     """
     text = (text or "").replace("\r\n", "\n").strip()
     if not text:
@@ -146,13 +153,13 @@ def plan_chunks(text: str, first_max: int = 110, max_chars: int = 220,
     chunks: List[Tuple[str, float]] = []
     for seg, pause in merged:
         budget = first_max if not chunks else max_chars
-        if len(seg) <= budget:
+        if _len(seg) <= budget:
             chunks.append((seg, pause))
             continue
         buf, buf_pause = "", 0.0
         for unit, unit_pause in _split_long(seg, budget):
             budget = first_max if not chunks else max_chars
-            if buf and len(buf) + 1 + len(unit) > budget:
+            if buf and _len(buf) + 1 + _len(unit) > budget:
                 chunks.append((buf, buf_pause))
                 buf = unit
             else:
@@ -161,7 +168,7 @@ def plan_chunks(text: str, first_max: int = 110, max_chars: int = 220,
         if buf:
             chunks.append((buf, pause))
     if chunks:
-        chunks[-1] = (chunks[-1][0], 0.0)
+        chunks[-1] = (chunks[-1][0], last_pause)
     return chunks
 
 
@@ -169,6 +176,12 @@ def with_pause(wav: np.ndarray, sr: int, pause: float) -> np.ndarray:
     if pause <= 0:
         return wav
     return np.concatenate([np.asarray(wav, dtype=np.float32), np.zeros(int(sr * pause), dtype=np.float32)])
+
+
+def _louder(wav: np.ndarray, gain: float) -> np.ndarray:
+    """Change the volume without clipping."""
+    peak = float(np.abs(wav).max()) if len(wav) else 0.0
+    return wav if gain == 1 or not peak else wav * min(gain, max(1.0, 0.98 / peak) if gain > 1 else gain)
 
 
 class DarijaTTS:
@@ -193,27 +206,36 @@ class DarijaTTS:
             net = load_lora_adapter(net, str(adapter))
         return cls(net)
 
-    def _prompt(self, ref_audio: str, ref_text: str):
+    def _prompt(self, clip: Clip):
         """The encoded voice clip. Kept, so a long text does not encode it again for every piece."""
-        key = (ref_audio, os.path.getmtime(ref_audio), ref_text)
+        key = (clip.path, os.path.getmtime(clip.path), clip.text)
         if key not in self._prompts:
             if len(self._prompts) >= 16:
                 self._prompts.pop(next(iter(self._prompts)))
-            self._prompts[key] = self.model.create_voice_clone_prompt(ref_audio, ref_text)
+            self._prompts[key] = self.model.create_voice_clone_prompt(clip.path, clip.text)
         return self._prompts[key]
 
-    def stream(self, text: str, *, ref_audio: str, ref_text: str, language: str = "ary",
-               normalize: bool = True, params: Optional[GenerationParams] = None) -> Iterator[np.ndarray]:
+    def stream(self, text: str, *, voice: Speaker, language: str = "ary", normalize: bool = True,
+               params: Optional[GenerationParams] = None) -> Iterator[np.ndarray]:
         """Yield the audio piece by piece, each with the pause that follows it."""
-        prompt = self._prompt(ref_audio, ref_text)
-        for chunk, pause in plan_chunks(text):
-            if normalize:
-                chunk = self.normalizer.normalize(chunk, language=language)
-            if not re.search(r"\w", chunk):          # e.g. a line with only a dropped [tag]
-                continue
-            wav = self.model.generate(text=chunk, language=language, voice_clone_prompt=prompt,
-                                      **(params or GenerationParams()).as_kwargs())[0]
-            yield with_pause(wav, self.sampling_rate, pause)
+        params = params or GenerationParams()
+        for section in parse(text):
+            clip, recorded = voice.clip(language, section.style)
+            style = STYLES.get(section.style, Style())
+            # A clip recorded in the style already has its tempo and energy.
+            speed, gain = (1.0, 1.0) if recorded else (style.speed, style.gain)
+            for chunk, pause in plan_chunks(section.text):
+                if normalize:
+                    chunk = self.normalizer.normalize(chunk, language=language)
+                if not re.search(r"\w", chunk):
+                    continue
+                wav = self.model.generate(
+                    text=chunk, language=language, voice_clone_prompt=self._prompt(clip),
+                    **replace(params, speed=params.speed * speed).as_kwargs())[0]
+                wav = _louder(np.asarray(wav, dtype=np.float32), gain)
+                yield with_pause(wav, self.sampling_rate, pause * style.pauses)
+            if section.pause:
+                yield np.zeros(int(self.sampling_rate * section.pause), dtype=np.float32)
 
     def transcribe(self, path: str) -> str:
         """Write down what a clip says (Whisper, loaded on first use)."""

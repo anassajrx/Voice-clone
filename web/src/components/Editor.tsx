@@ -1,114 +1,82 @@
-import { AnimatePresence, motion } from "framer-motion";
-import { Eraser, Eye, Shuffle, Trash2, Type } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { normalizeText, type Language } from "../api";
-import { DIACRITICS_RE, MARKS } from "../data";
-import { Segmented } from "./ui";
+import { Eraser, PenLine, Shuffle, Sparkles, Square, Tag } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { addTashkeel, type Language } from "../api";
+import { DIACRITICS_RE, direction, MARKS, TAGS } from "../data";
+import { Tabs } from "./ui";
 
 const LETTER = /[ء-ي]/;
 const MARK = /[ً-ْٰ]/;
 const SHADDA = "ّ";
 
-export interface EditorHandle {
-  focus: () => void;
+/** The text again, behind the textarea, with its [tags] marked. */
+function highlight(text: string): ReactNode[] {
+  return text.split(/(\[[^[\]\n]{1,40}\])/).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
 }
 
-function CountRing({ n, max }: { n: number; max: number }) {
-  const f = Math.min(1, n / max);
-  const r = 7;
-  const c = 2 * Math.PI * r;
-  return (
-    <span className={`counter num${n > max ? " over" : ""}`}>
-      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
-        <circle cx="9" cy="9" r={r} fill="none" stroke="var(--surface-3)" strokeWidth="2.5" />
-        <motion.circle
-          cx="9"
-          cy="9"
-          r={r}
-          fill="none"
-          stroke={n > max ? "var(--danger)" : f > 0.85 ? "var(--warn)" : "var(--accent)"}
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeDasharray={c}
-          animate={{ strokeDashoffset: c * (1 - f) }}
-          transform="rotate(-90 9 9)"
-        />
-      </svg>
-      <span className="ltr">
-        {n.toLocaleString("en")} / {max.toLocaleString("en")}
-      </span>
-    </span>
-  );
-}
-
-const Editor = forwardRef<
-  EditorHandle,
-  {
-    text: string;
-    onText: (t: string) => void;
-    language: Language;
-    onLanguage: (l: Language) => void;
-    maxChars: number;
-    examples: string[];
-    onSubmit: () => void;
-    onToast: (kind: "error" | "info" | "ok", text: string) => void;
-  }
->(function Editor({ text, onText, language, onLanguage, maxChars, examples, onSubmit, onToast }, ref) {
+export default function Editor({
+  text,
+  onText,
+  language,
+  onLanguage,
+  maxChars,
+  examples,
+  canTashkeel,
+  busy,
+  canStop,
+  ready,
+  onGenerate,
+  onStop,
+  onToast,
+}: {
+  text: string;
+  onText: (t: string) => void;
+  language: Language;
+  onLanguage: (l: Language) => void;
+  maxChars: number;
+  examples: string[];
+  canTashkeel: boolean;
+  busy: boolean;
+  canStop: boolean;
+  ready: boolean;
+  onGenerate: () => void;
+  onStop: () => void;
+  onToast: (kind: "error" | "info" | "ok", text: string) => void;
+}) {
   const ta = useRef<HTMLTextAreaElement>(null);
-  const [showNorm, setShowNorm] = useState(false);
-  const [norm, setNorm] = useState<string>("");
-  const [normBusy, setNormBusy] = useState(false);
+  const [tray, setTray] = useState<"tags" | "marks" | null>("tags");
+  const [marking, setMarking] = useState(false);
 
-  useImperativeHandle(ref, () => ({ focus: () => ta.current?.focus() }), []);
-
-  // auto-grow
-  useEffect(() => {
-    const el = ta.current;
-    if (!el) return;
+  // the page grows with the text
+  useLayoutEffect(() => {
+    const el = ta.current!;
     el.style.height = "auto";
-    el.style.height = `${Math.min(460, Math.max(176, el.scrollHeight))}px`;
+    el.style.height = `${Math.max(240, el.scrollHeight)}px`;
   }, [text]);
-
-  // debounced "what the model reads" preview
-  useEffect(() => {
-    if (!showNorm) return;
-    if (!text.trim()) {
-      setNorm("");
-      return;
-    }
-    setNormBusy(true);
-    const id = setTimeout(() => {
-      normalizeText(text, language)
-        .then(setNorm)
-        .catch(() => setNorm("—"))
-        .finally(() => setNormBusy(false));
-    }, 380);
-    return () => clearTimeout(id);
-  }, [text, showNorm, language]);
 
   const setWithCaret = (value: string, caret: number) => {
     onText(value);
     requestAnimationFrame(() => {
-      const el = ta.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(caret, caret);
+      ta.current?.focus({ preventScroll: true });
+      ta.current?.setSelectionRange(caret, caret);
     });
+  };
+
+  const insertTag = (tag: string) => {
+    const at = ta.current?.selectionStart ?? text.length;
+    const before = text.slice(0, at);
+    const piece = `${before && !/\s$/.test(before) ? " " : ""}[${tag}] `;
+    setWithCaret(before + piece + text.slice(at).replace(/^ +/, ""), at + piece.length);
   };
 
   /** Put `mark` on the letter right before the caret (vowels replace each other, shadda toggles). */
   const applyMark = (mark: string) => {
-    const el = ta.current;
-    if (!el) return;
-    let pos = el.selectionEnd;
+    let pos = ta.current?.selectionEnd ?? 0;
     while (pos < text.length && MARK.test(text[pos])) pos++; // caret inside a cluster -> its end
     let start = pos;
     while (start > 0 && MARK.test(text[start - 1])) start--;
-    const base = start - 1;
-    if (base < 0 || !LETTER.test(text[base])) {
-      onToast("info", "حط المؤشر مورا الحرف اللي بغيتي تشكل");
-      el.focus();
-      return;
+    if (!start || !LETTER.test(text[start - 1])) {
+      ta.current?.focus();
+      return onToast("info", "Put the cursor right after the letter you want to mark");
     }
     const cluster = text.slice(start, pos);
     let shadda = cluster.includes(SHADDA);
@@ -119,130 +87,124 @@ const Editor = forwardRef<
     setWithCaret(text.slice(0, start) + next + text.slice(pos), start + next.length);
   };
 
-  const stripMarks = () => {
-    const el = ta.current;
-    if (!el) return;
-    const { selectionStart: s, selectionEnd: e } = el;
-    if (s !== e) {
-      const mid = text.slice(s, e).replace(DIACRITICS_RE, "");
-      setWithCaret(text.slice(0, s) + mid + text.slice(e), s + mid.length);
-    } else if (MARK.test(text)) {
-      setWithCaret(text.replace(DIACRITICS_RE, ""), 0);
-      onToast("ok", "تمسح التشكيل من النص كامل");
+  const tashkeel = async () => {
+    if (marking || !LETTER.test(text)) return;
+    setMarking(true);
+    try {
+      onText(await addTashkeel(text));
+      setTray("marks");
+    } catch (e) {
+      onToast("error", (e as Error).message);
+    } finally {
+      setMarking(false);
     }
   };
 
-  const random = () => {
-    if (!examples.length) return;
-    let next = text;
-    for (let i = 0; i < 6 && next === text; i++) next = examples[Math.floor(Math.random() * examples.length)];
-    setWithCaret(next, next.length);
+  const example = () => {
+    const others = examples.filter((x) => x !== text);
+    if (others.length) onText(others[Math.floor(Math.random() * others.length)]);
   };
 
+  const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+
   return (
-    <div className="card editor">
+    <section className="editor" aria-label="Script">
       <div className="editor-top">
-        <Segmented
-          label="اللغة"
+        <Tabs
+          label="Language"
           value={language}
           onChange={onLanguage}
           options={[
-            { value: "ary", label: "الدارجة" },
-            { value: "arb", label: "الفصحى" },
+            { value: "ary", label: "Darija + English" },
             { value: "en", label: "English" },
           ]}
         />
-        <span className="grow" />
-        <button className="tool" onClick={random} title="عطيني جملة">
-          <Shuffle size={15} />
-          <span className="lbl">عطيني جملة</span>
-        </button>
-        <button className="tool" aria-pressed={showNorm} onClick={() => setShowNorm((v) => !v)} title="كيفاش غادي يتقرا النص">
-          <Eye size={15} />
-          <span className="lbl">كيفاش كيتقرا</span>
-        </button>
-        <button className="tool" onClick={() => setWithCaret("", 0)} title="مسح النص" aria-label="مسح النص">
-          <Trash2 size={15} />
+        <button className="text-btn" onClick={example} disabled={!examples.length}>
+          <Shuffle size={14} />
+          Example
         </button>
       </div>
 
-      <div className="marks" role="toolbar" aria-label="التشكيل">
-        <span className="marks-label">
-          <Type size={14} />
-          شكّل
-        </span>
-        {MARKS.map((m) => (
-          <motion.button
-            key={m.char}
-            className="mark"
-            whileTap={{ scale: 0.88 }}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => applyMark(m.char)}
-            aria-label={m.name}
-          >
-            {"◌" + m.char}
-            <span className="tip">{m.name}</span>
-          </motion.button>
-        ))}
-        <span className="marks-sep" />
-        <motion.button
-          className="mark text"
-          whileTap={{ scale: 0.94 }}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={stripMarks}
-          title="مسح التشكيل من الكلام اللي محدد، ولا من النص كامل"
-        >
-          <Eraser size={14} />
-          مسح التشكيل
-        </motion.button>
-      </div>
-
-      <div className="textarea-wrap">
+      <div className="page">
+        <div className="backdrop" dir={direction(text)} aria-hidden>
+          {highlight(text)}
+          {"\n"}
+        </div>
         <textarea
           ref={ta}
-          className="textarea"
-          dir="auto"
+          dir={direction(text)}
           spellCheck={false}
           value={text}
-          maxLength={maxChars + 200}
-          placeholder="كتب شنو بغيتي تسمع…"
+          disabled={marking}
+          aria-label="Script"
+          placeholder={language === "en" ? "Write what you want to hear…" : "كتب هنا شنو بغيتي تسمع، and mix in English…"}
           onChange={(e) => onText(e.target.value)}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
-              onSubmit();
+              onGenerate();
             }
           }}
         />
       </div>
 
-      <AnimatePresence initial={false}>
-        {showNorm && (
-          <motion.div
-            className="norm-box"
-            initial={{ opacity: 0, height: 0, marginTop: 0 }}
-            animate={{ opacity: 1, height: "auto", marginTop: 4 }}
-            exit={{ opacity: 0, height: 0, marginTop: 0 }}
-            transition={{ duration: 0.25 }}
-          >
-            <div className="section-label">
-              <Eye size={13} />
-              كيفاش غادي يتقرا النص {normBusy && "…"}
-            </div>
-            <p dir="auto">{norm || "—"}</p>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {tray === "tags" && (
+        <div className="tray" role="toolbar" aria-label="Tags">
+          {TAGS.map((t, i) => (
+            <button key={t.tag} className={`chip${i && TAGS[i - 1].group !== t.group ? " gap" : ""}`} title={t.hint} onMouseDown={keepFocus} onClick={() => insertTag(t.tag)}>
+              {t.tag}
+            </button>
+          ))}
+        </div>
+      )}
+      {tray === "marks" && language === "ary" && (
+        <div className="tray" role="toolbar" aria-label="Tashkeel marks">
+          {MARKS.map((m) => (
+            <button key={m.char} className="chip mark" title={m.name} aria-label={m.name} onMouseDown={keepFocus} onClick={() => applyMark(m.char)}>
+              {"◌" + m.char}
+            </button>
+          ))}
+          <button className="chip gap" onMouseDown={keepFocus} onClick={() => onText(text.replace(DIACRITICS_RE, ""))} disabled={!MARK.test(text)}>
+            <Eraser size={13} />
+            Clear all
+          </button>
+        </div>
+      )}
 
       <div className="editor-foot">
-        <CountRing n={text.length} max={maxChars} />
-        <span className="grow" />
-        <span className="kbd" title="سمع الصوت">
-          Ctrl + Enter
+        <button className="pill ghost" aria-pressed={tray === "tags"} onClick={() => setTray(tray === "tags" ? null : "tags")}>
+          <Tag size={14} />
+          Tags
+        </button>
+        {language === "ary" && (
+          <>
+            <button className="pill ghost" aria-pressed={tray === "marks"} onClick={() => setTray(tray === "marks" ? null : "marks")}>
+              <PenLine size={14} />
+              Marks
+            </button>
+            {canTashkeel && (
+              <button className="pill ghost" onClick={() => void tashkeel()} disabled={marking}>
+                {marking ? <span className="spinner" /> : <Sparkles size={14} />}
+                Add tashkeel
+              </button>
+            )}
+          </>
+        )}
+        <span className={`count${text.length > maxChars ? " over" : ""}`}>
+          {text.length.toLocaleString("en")} / {maxChars.toLocaleString("en")}
         </span>
+        {busy && canStop ? (
+          <button className="pill solid" onClick={onStop}>
+            <Square size={12} fill="currentColor" />
+            Stop
+          </button>
+        ) : (
+          <button className="pill solid" onClick={onGenerate} disabled={busy || !ready} title="Ctrl + Enter">
+            {busy && <span className="spinner" />}
+            {busy ? "Generating" : "Generate speech"}
+          </button>
+        )}
       </div>
-    </div>
+    </section>
   );
-});
-
-export default Editor;
+}

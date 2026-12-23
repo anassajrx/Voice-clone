@@ -5,7 +5,7 @@ Darija Studio web server: a React UI on top of a small Gradio API.
     /voices/<id> the clip of a voice
     everything else: the Gradio app
 
-Gradio endpoints: info, normalize, save_voice, delete_voice, synthesize, stream.
+Gradio endpoints: info, tashkeel, save_voice, delete_voice, synthesize, stream.
 
     DARIJA_MOCK=1 python -m darija_studio.server     # no model or GPU: fake audio, for UI work
 
@@ -14,19 +14,22 @@ Adapted from VoiceTut-TTS (Apache-2.0, Mohammed Aly).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import tempfile
 import time
 import uuid
-from typing import Optional
+from typing import Optional, Sequence
 
 import numpy as np
 
 from . import __version__
 from .engine import LANGUAGES, MODELS, GenerationParams, plan_chunks, with_pause
-from .normalization import ArabicNormalizer
-from .speakers import SpeakerRegistry
+from .speakers import CLIPS, LANGUAGE_CLIPS, Clip, SpeakerRegistry
+from .tags import STYLES, parse
+from .tashkeel import Ask, Tashkeel
 
 log = logging.getLogger("darija_studio.server")
 
@@ -35,44 +38,22 @@ MAX_CHARS = 3000
 
 EXAMPLES = {
     "ary": [
-        "بصراحة، هاد الفكرة عجباتني بزاف، وغادي نبداو نخدمو عليها من غدا.",
-        "اليوم الجو زوين بزاف، يلاه نخرجو نتمشاو شوية ونشربو شي قهوة.",
-        "البارح نعست معطل، وفقت الصباح عيان بزاف.",
-        "ماما وجدات الكسكس، ما تعطلش علينا راه غادي يبرد.",
-        "شحال هادي ما تلاقينا، خاصنا نديرو شي نهار ونجمعو الدراري.",
-        "ما تقلقش، كلشي غادي يدوز مزيان إن شاء الله.",
-        "واش عارف شحال ديال الوقت كتضيع كل نهار قدام التيليفون؟",
-        "الطريق كانت عامرة، بقيت ساعة كاملة وأنا واقف فالزحام.",
-        "جرب بيديك وشوف، أنا ما غادي نقول ليك والو.",
-        # Darija + English
+        "[energetic] واش عارف شحال ديال الوقت كتضيع كل نهار قدام التيليفون؟ [pause]\nأنا حسبتها، وجاتني ساعتين كاملين.",
         "هاد ال AI tool غادي تبدل ليك الخدمة ديالك كاملة، وفابور.",
-        "عندنا meeting غدا فالصباح، وجد ال presentation ديالك.",
+        "[dramatic] كلشي كان غادي مزيان، حتى لواحد الليلة. [long pause]\nوفديك الليلة، تبدل كلشي.",
         "دير follow باش يوصلك الجديد، وكتب ليا فال comments شنو بان ليك.",
         "ال app كتوقف ليا كل ما حليت ال settings، خاصنا نديرو update.",
         "ماشي خاصك تكون developer باش تصاوب ال website ديالك.",
-        "وصلت لهاد ال result غير بثلاثة ديال ال prompts.",
-        # numbers, dates, prices, phones
-        "عندنا موعد نهار 15/11/2026 مع 3:30، ما تنساش.",
-        "كاين تخفيض ديال 30% على كلشي، غير هاد السيمانة وصافي.",
+        "عندنا meeting غدا مع 3:30، وجد ال presentation ديالك.",
         "الثمن ديالها غير 250 درهم، والتوصيل فابور.",
-        "إلا بغيتي شي حاجة، عيط ليا ف 0612345678.",
-        "القطار كيخرج مع 7:45 د الصباح، خاصنا نكونو تما بكري.",
-    ],
-    "arb": [
-        "صباح الخير، أتمنى لكم يوما مليئا بالنجاح والنشاط.",
-        "التعلم المستمر هو المفتاح الحقيقي للتقدم في الحياة.",
-        "يعقد الاجتماع يوم الخميس على الساعة 3:30 في القاعة الكبرى.",
-        "الذكاء الاصطناعي يغير طريقة عملنا وتفكيرنا كل يوم.",
-        "لا تؤجل عمل اليوم إلى الغد، فالوقت أثمن ما نملك.",
-        "المدينة القديمة هادئة في الصباح، ومزدحمة في المساء.",
+        "[calm] ما تقلقش، كلشي غادي يدوز مزيان إن شاء الله.",
+        "[laughs] والله ما تيقت راسي ملي شفت ال result.",
     ],
     "en": [
-        "Good morning! I hope you're ready for a productive week.",
+        "[energetic] This one tool changed the way I work, and it's completely free. [pause]\nLet me show you.",
         "The meeting has been moved to Thursday at 3:30, so please update your calendars.",
-        "This one tool changed the way I work, and it's completely free.",
-        "Your order of 3 items will arrive on 15/11/2026, and the total is $125.",
-        "If you only remember one thing from this video, make it this.",
-        "Follow for more, and tell me in the comments what you want to see next.",
+        "[dramatic] If you only remember one thing from this video, make it this.",
+        "[calm] Follow for more, and tell me in the comments what you want to see next.",
     ],
 }
 
@@ -81,7 +62,7 @@ _OUT_DIR = os.path.join(tempfile.gettempdir(), "darija_studio_out")
 os.makedirs(_OUT_DIR, exist_ok=True)
 
 # tts: model id -> loaded model
-_STATE: dict = {"tts": {}, "labels": {}, "voices": None, "device": ""}
+_STATE: dict = {"tts": {}, "labels": {}, "voices": None, "device": "", "tashkeel": Tashkeel()}
 
 
 # --------------------------------------------------------------------------- mock engine
@@ -91,9 +72,6 @@ class MockTTS:
     follows the text, so waveforms, streaming and metrics all behave realistically."""
 
     sampling_rate = 24000
-
-    def __init__(self):
-        self.normalizer = ArabicNormalizer()
 
     def _babble(self, text: str, f0: float, speed: float) -> np.ndarray:
         sr = self.sampling_rate
@@ -117,14 +95,16 @@ class MockTTS:
         wav[-fade:] *= np.linspace(1, 0, fade)
         return (0.45 * wav / (np.abs(wav).max() + 1e-6)).astype(np.float32)
 
-    def stream(self, text, *, ref_audio, params, **_):
-        f0 = 110.0 + sum(map(ord, os.path.basename(ref_audio))) % 100
-        for piece, pause in plan_chunks(text):
-            time.sleep(0.25 + 0.003 * len(piece))
-            yield with_pause(self._babble(piece, f0, params.speed), self.sampling_rate, pause)
+    def stream(self, text, *, voice, params, **_):
+        f0 = 110.0 + sum(map(ord, voice.speaker_id)) % 100
+        for section in parse(text):
+            speed = params.speed * (STYLES[section.style].speed if section.style else 1)
+            for piece, pause in plan_chunks(section.text, last_pause=section.pause):
+                time.sleep(0.25 + 0.003 * len(piece))
+                yield with_pause(self._babble(piece, f0, speed), self.sampling_rate, pause)
 
     def transcribe(self, path):
-        return "نص تجريبي"
+        return "sample text"
 
     def synthesize(self, text, **kw):
         return np.concatenate(list(self.stream(text, **kw)))
@@ -150,32 +130,33 @@ def _error(message: str) -> Exception:
 def _check_text(text: Optional[str]) -> str:
     text = (text or "").strip()
     if not text:
-        raise _error("كتب شي نص هو الأول")
+        raise _error("Write something first")
     if len(text) > MAX_CHARS:
-        raise _error(f"النص طويل بزاف، الحد هو {MAX_CHARS} حرف")
+        raise _error(f"That is too long. The limit is {MAX_CHARS} characters.")
     return text
 
 
-def _request(text, language, speaker, model, num_step, speed, normalize):
+def _request(text, language, speaker, model, num_step, speed, normalize, tashkeel):
     """Check a generation request. Returns the model to use, the text and its options."""
     text = _check_text(text)
     if language not in LANGUAGES:
         raise _error(f"unknown language: {language}")
     if model not in _STATE["tts"]:
-        raise _error("هاد الموديل ما كاينش")
+        raise _error("That model is not loaded")
     try:
         voice = _STATE["voices"].get(speaker or "")
     except KeyError:
-        raise _error("هاد الصوت ما بقاش كاين، ختار واحد آخر")
+        raise _error("That voice no longer exists. Choose another one.")
     params = GenerationParams(num_step=int(np.clip(num_step or 32, 4, 64)), speed=float(np.clip(speed or 1.0, 0.5, 2.0)))
-    return _STATE["tts"][model], text, dict(ref_audio=voice.audio_path, ref_text=voice.reference_text,
-                                            language=language, normalize=bool(normalize), params=params)
+    if tashkeel and language != "en" and _STATE["tashkeel"].available:
+        try:
+            text = _STATE["tashkeel"](text)
+        except RuntimeError:                  # better without the marks than no audio
+            log.warning("Reading without tashkeel")
+    return _STATE["tts"][model], text, dict(voice=voice, language=language, normalize=bool(normalize), params=params)
 
 
 # --------------------------------------------------------------------------- endpoints
-_normalizer = ArabicNormalizer()
-
-
 def api_info() -> dict:
     return {
         "version": __version__,
@@ -183,33 +164,45 @@ def api_info() -> dict:
         "device": _STATE["device"],
         "mock": _STATE["device"] == "mock",
         "max_chars": MAX_CHARS,
+        "tashkeel": _STATE["tashkeel"].available,
         "speakers": [{**s.to_public(), "audio_url": f"voices/{s.speaker_id}"} for s in _STATE["voices"].all()],
         "examples": EXAMPLES,
     }
 
 
-def api_normalize(text: str, language: str = "ary") -> str:
-    return _normalizer.normalize(text or "", language=language)
+def api_tashkeel(text: str) -> str:
+    try:
+        return _STATE["tashkeel"](_check_text(text))
+    except RuntimeError:
+        raise _error("The free AI for tashkeel did not answer. It may have reached its limit. Try again later, or add the marks by hand.")
 
 
-def api_save_voice(name, gender, ref_audio, ref_text) -> str:
-    """Keep a voice for next time. Returns its id."""
-    name, ref_text = (name or "").strip()[:40], (ref_text or "").strip()
-    if not ref_audio:
-        raise _error("سجل ولا طلع صوتك هو الأول")
-    # The model needs the exact words of the clip, so write them down if the user did not.
-    ref_text = ref_text or next(iter(_STATE["tts"].values())).transcribe(ref_audio)
-    if not ref_text:
-        raise _error("ما سمعنا حتى كلمة فهاد التسجيل")
+def api_save_voice(name, gender, files, meta) -> str:
+    """Keep a voice for next time. Returns its id.
+
+    files: one clip per entry of `meta`, a JSON list of {"key": one of CLIPS, "text": what is said}.
+    """
+    meta = json.loads(meta or "[]")
+    files = files or []
+    if len(files) != len(meta) or any(m.get("key") not in CLIPS for m in meta):
+        raise _error("The recordings did not arrive complete. Try again.")
+    clips = {m["key"]: Clip(str(f), (m.get("text") or "").strip()) for f, m in zip(files, meta)}
+    if not any(k in clips for k in LANGUAGE_CLIPS):
+        raise _error("Record your voice first")
+    # The model needs the exact words of a clip, so write them down if the user did not.
+    for key, clip in clips.items():
+        clip.text = clip.text or next(iter(_STATE["tts"].values())).transcribe(clip.path)
+        if not clip.text:
+            raise _error(f"No words were heard in the {key} recording")
     gender = "female" if gender == "female" else "male"
-    return _STATE["voices"].save(name or "صوتي", gender, ref_audio, ref_text).speaker_id
+    return _STATE["voices"].save((name or "").strip()[:40] or "My voice", gender, clips).speaker_id
 
 
 def api_delete_voice(speaker_id) -> str:
     try:
         _STATE["voices"].delete(speaker_id or "")
     except KeyError:
-        raise _error("هاد الصوت ما يمكنش يتحيد")
+        raise _error("That voice can't be removed")
     return speaker_id
 
 
@@ -236,7 +229,7 @@ def api_synthesize(*request):
     t0 = time.perf_counter()
     wav = np.asarray(tts.synthesize(text, **options), dtype=np.float32)
     if not len(wav):
-        raise _error("ما كاين حتى كلمة تتقرا فهاد النص")
+        raise _error("There is nothing to read in that text")
     total, audio = time.perf_counter() - t0, len(wav) / tts.sampling_rate
     return _write_wav(wav, tts.sampling_rate), {"total": round(total, 3), "audio": round(audio, 3),
                                                 "rtf": round(total / audio, 3), "ttfa": round(total, 3)}
@@ -254,22 +247,23 @@ def build_api():
             language = gr.Textbox()
             model = gr.Textbox()
             speaker = gr.Textbox()
-            ref_audio = gr.File(type="filepath")
-            ref_text = gr.Textbox()
+            files = gr.File(type="filepath", file_count="multiple")
+            meta = gr.Textbox()
             num_step = gr.Number()
             speed = gr.Number()
             normalize = gr.Checkbox()
+            tashkeel = gr.Checkbox()
             out_file = gr.File()
             out_json = gr.JSON()
             out_text = gr.Textbox()
             btn = gr.Button()
-        inputs = [text, language, speaker, model, num_step, speed, normalize]
+        inputs = [text, language, speaker, model, num_step, speed, normalize, tashkeel]
         btn.click(api_info, None, out_json, api_name="info", concurrency_limit=None)
-        btn.click(api_normalize, [text, language], out_text, api_name="normalize", concurrency_limit=None)
+        btn.click(api_tashkeel, [text], out_text, api_name="tashkeel", concurrency_limit=4)
         btn.click(api_delete_voice, [speaker], out_text, api_name="delete_voice")
         # One GPU: jobs wait for each other.
         gpu = dict(concurrency_id="gpu", concurrency_limit=1)
-        btn.click(api_save_voice, [name, gender, ref_audio, ref_text], out_text, api_name="save_voice", **gpu)
+        btn.click(api_save_voice, [name, gender, files, meta], out_text, api_name="save_voice", **gpu)
         btn.click(api_synthesize, inputs, [out_file, out_json], api_name="synthesize", **gpu)
         btn.click(api_stream, inputs, [out_file, out_json], api_name="stream", **gpu)
     return demo
@@ -277,15 +271,16 @@ def build_api():
 
 # --------------------------------------------------------------------------- app
 def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Optional[str] = None,
-         voices_dir: str = "my_voices", extra_voices: Optional[str] = None, mock: bool = False) -> None:
+         voices_dir: str = "my_voices", tashkeel: Sequence[Optional[Ask]] = (), mock: bool = False) -> None:
     """Load the models and the voices into the server state.
 
     models:       ids from ``engine.MODELS``.
     adapter:      folder of a LoRA add-on trained on the user's voice, offered as one more model.
     adapter_base: the model it was trained on. An add-on only fits that one.
-    extra_voices: a VoiceTut ``references.json``, whose Egyptian voices are added to the list.
+    tashkeel:     where to ask for tashkeel, in order (see ``tashkeel.py``). Empty: no tashkeel.
     """
-    _STATE["voices"] = SpeakerRegistry(voices_dir, extra_voices)
+    _STATE["voices"] = SpeakerRegistry(voices_dir)
+    _STATE["tashkeel"] = Tashkeel(*tashkeel)
     _STATE["labels"] = {k: MODELS[k][0] for k in models}
     if mock:
         _STATE.update(tts={k: MockTTS() for k in models}, device="mock")
@@ -293,7 +288,7 @@ def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Opti
     from .engine import DarijaTTS
     _STATE["tts"] = {}
     if adapter:
-        _STATE["labels"]["mine"] = "الموديل ديالي"
+        _STATE["labels"]["mine"] = "My model"
         _STATE["tts"]["mine"] = DarijaTTS.from_pretrained(adapter_base, adapter)
     for k in models:
         _STATE["tts"][k] = DarijaTTS.from_pretrained(MODELS[k][1])
@@ -316,7 +311,7 @@ def install_ui_routes(app) -> None:
 
     def voice_clip(request):
         try:
-            path = _STATE["voices"].get(request.path_params["speaker_id"]).audio_path
+            path = _STATE["voices"].get(request.path_params["speaker_id"]).main.path
         except KeyError:
             return Response("unknown voice", status_code=404)
         return FileResponse(path)
@@ -351,4 +346,6 @@ def launch(port: int = 7860, share: bool = False, block: bool = False, **load_op
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    launch(mock=os.environ.get("DARIJA_MOCK") == "1", voices_dir=os.environ.get("DARIJA_VOICES", "my_voices"), block=True)
+    mock = os.environ.get("DARIJA_MOCK") == "1"
+    launch(mock=mock, voices_dir=os.environ.get("DARIJA_VOICES", "my_voices"), block=True,
+           tashkeel=[lambda prompt: re.sub("([ء-ي])(?=[ \\n]|$)", "\\1ْ", prompt.split("Text:\n")[-1])] if mock else [])

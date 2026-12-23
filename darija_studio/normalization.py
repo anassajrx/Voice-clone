@@ -1,11 +1,11 @@
 """
-Text normalization for Darija Studio (Moroccan Darija, Fusha, English).
+Text normalization for Darija Studio (Moroccan Darija and English).
 
 Adapted from VoiceTut-TTS (Apache-2.0, Mohammed Aly), which targets Egyptian Arabic.
-Changed here: Moroccan and Fusha number words, clock, months, currency and phone numbers,
-and [tags] written for other voice tools are dropped instead of being read aloud.
+Changed here: Moroccan number words, clock, months, currency and phone numbers,
+and unknown [tags] are dropped instead of being read aloud.
 
-Languages: "ary" (Darija), "arb" (Fusha), "en". In Arabic text, a number next to English
+Languages: "ary" (Darija) and "en". In Arabic text, a number next to English
 words is read in English ("3 tasks" -> "three tasks").
 """
 
@@ -85,46 +85,6 @@ def number_to_darija_words(n: int) -> str:
     return " و".join(words)
 
 
-# --------------------------------------------------------------------------- Fusha number words
-_F_ONES = ["", "واحد", "اثنان", "ثلاثة", "أربعة", "خمسة", "ستة", "سبعة", "ثمانية", "تسعة", "عشرة",
-           "أحد عشر", "اثنا عشر", "ثلاثة عشر", "أربعة عشر", "خمسة عشر", "ستة عشر", "سبعة عشر", "ثمانية عشر", "تسعة عشر"]
-_F_TENS = ["", "", "عشرون", "ثلاثون", "أربعون", "خمسون", "ستون", "سبعون", "ثمانون", "تسعون"]
-_F_HUNDREDS = ["", "مئة", "مئتان", "ثلاثمئة", "أربعمئة", "خمسمئة", "ستمئة", "سبعمئة", "ثمانمئة", "تسعمئة"]
-_F_SCALES = [(1_000_000_000, "مليار", "ملياران", "مليارات"), (1_000_000, "مليون", "مليونان", "ملايين"),
-             (1_000, "ألف", "ألفان", "آلاف")]
-
-
-def _fusha_below_1000(n: int) -> str:
-    parts: List[str] = []
-    h, rem = divmod(n, 100)
-    if h:
-        parts.append(_F_HUNDREDS[h])
-    if 0 < rem < 20:
-        parts.append(_F_ONES[rem])
-    elif rem:
-        t, o = divmod(rem, 10)
-        parts.append((_F_ONES[o] + " و" if o else "") + _F_TENS[t])
-    return " و".join(parts)
-
-
-def number_to_fusha_words(n: int) -> str:
-    """2026 -> 'ألفان وستة وعشرون'."""
-    if n == 0:
-        return "صفر"
-    words: List[str] = []
-    for value, one, two, few in _F_SCALES:
-        count, n = divmod(n, value)
-        if count == 1:
-            words.append(one)
-        elif count == 2:
-            words.append(two)
-        elif count:
-            words.append(f"{number_to_fusha_words(count)} {few if count <= 10 else one}")
-    if n:
-        words.append(_fusha_below_1000(n))
-    return " و".join(words)
-
-
 # --------------------------------------------------------------------------- English number words
 _EN_SMALL = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
              "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
@@ -191,7 +151,7 @@ def english_year(y: int) -> str:
 def say_number(n: int, lang: str) -> str:
     if n < 0:
         return ("minus " if lang == "en" else "ناقص ") + say_number(-n, lang)
-    return {"en": number_to_english_words, "arb": number_to_fusha_words}.get(lang, number_to_darija_words)(n)
+    return number_to_english_words(n) if lang == "en" else number_to_darija_words(n)
 
 
 def say_decimal(num_str: str, lang: str) -> str:
@@ -207,8 +167,6 @@ def say_decimal(num_str: str, lang: str) -> str:
 _HOUR = ["الطناش", "الوحدة", "الجوج", "التلاتة", "الربعة", "الخمسة", "الستة", "السبعة", "التمنية", "التسعود", "العشرة", "الحضاش"]
 _MINUTES = {5: "وقسم", 10: "وقسمين", 15: "وربع", 20: "وتلت", 30: "ونص",
             40: "قل تلت", 45: "قل ربع", 50: "قل قسمين", 55: "قل قسم"}
-_F_HOUR = ["الثانية عشرة", "الواحدة", "الثانية", "الثالثة", "الرابعة", "الخامسة", "السادسة", "السابعة", "الثامنة", "التاسعة", "العاشرة", "الحادية عشرة"]
-_F_MINUTES = {15: "والربع", 20: "والثلث", 30: "والنصف", 40: "إلا ثلثا", 45: "إلا ربعا"}
 
 
 def _say_time(h: int, mn: int, lang: str) -> str:
@@ -218,13 +176,12 @@ def _say_time(h: int, mn: int, lang: str) -> str:
         if mn == 0:
             return f"{hour} o'clock"
         return f"{hour} {'oh ' + _EN_SMALL[mn] if mn < 10 else number_to_english_words(mn)}"
-    hours, fractions = (_F_HOUR, _F_MINUTES) if lang == "arb" else (_HOUR, _MINUTES)
     if mn == 0:
-        return hours[h % 12]
-    if mn in fractions:
+        return _HOUR[h % 12]
+    if mn in _MINUTES:
         # "quarter to" and the like name the next hour
-        return f"{hours[(h + (mn >= 40)) % 12]} {fractions[mn]}"
-    return f"{hours[h % 12]} و{say_number(mn, lang)} دقيقة"
+        return f"{_HOUR[(h + (mn >= 40)) % 12]} {_MINUTES[mn]}"
+    return f"{_HOUR[h % 12]} و{say_number(mn, lang)} دقيقة"
 
 
 # --------------------------------------------------------------------------- phone numbers
@@ -279,7 +236,6 @@ UNITS: Dict[str, tuple] = {                          # (Arabic, English)
 # am / pm markers: only right after a time or an hour number.
 DAY_PART: Dict[str, tuple] = {"ص": ("د الصباح", "a m"), "م": ("د العشية", "p m"),
                               "am": ("د الصباح", "a m"), "pm": ("د العشية", "p m")}
-DAY_PART_FUSHA = {"د الصباح": "صباحا", "د العشية": "مساء"}
 
 # --------------------------------------------------------------------------- currencies
 CURRENCY: Dict[str, tuple] = {                       # (Arabic, English)
@@ -346,7 +302,7 @@ class NormalizerConfig:
 
 class ArabicNormalizer:
     """
-    Normalize Darija, Fusha or English text (also mixed) for speech.
+    Normalize Darija or English text (also mixed) for speech.
 
         norm = ArabicNormalizer()
         norm("عندي meeting مع 3:30 وخاصني 250 درهم")
@@ -420,7 +376,7 @@ class ArabicNormalizer:
                           lambda m: f"{m.group(1)} {self._pick(text, m, lang, ar, en)}", text)
         for mark, (ar, en) in DAY_PART.items():
             text = re.sub(rf"(\b\d{{1,2}}(?::\d{{2}})?)\s*{re.escape(mark)}(?![A-Za-z{AR}])",
-                          lambda m: f"{m.group(1)} {self._pick(text, m, lang, DAY_PART_FUSHA[ar] if lang == 'arb' else ar, en)}", text)
+                          lambda m: f"{m.group(1)} {self._pick(text, m, lang, ar, en)}", text)
         return text
 
     def expand_contacts(self, text: str, lang: str = "ary") -> str:
@@ -460,7 +416,7 @@ class ArabicNormalizer:
 
     def expand_numbers(self, text: str, lang: str = "ary") -> str:
         text = PERCENT_RE.sub(lambda m: say_decimal(m.group(1), self._lang(text, m, lang)) +
-                              (" percent" if self._lang(text, m, lang) == "en" else (" في المئة" if lang == "arb" else " فالمية")), text)
+                              (" percent" if self._lang(text, m, lang) == "en" else " فالمية"), text)
         return NUMBER_RE.sub(lambda m: say_decimal(m.group(1), self._lang(text, m, lang)), text)
 
     def expand_symbols(self, text: str, lang: str = "ary") -> str:
@@ -488,10 +444,10 @@ class ArabicNormalizer:
 
     # ---------------------------------------------------------------- pipeline
     def normalize(self, text: str, language: str = "ary") -> str:
-        """Normalize `text`. `language`: 'ary' (Darija), 'arb' (Fusha), or 'en' (read everything in English)."""
+        """Normalize `text`. `language`: 'ary' (Darija) or 'en' (read everything in English)."""
         if not text:
             return ""
-        lang = language if language in ("en", "arb") else "ary"
+        lang = "en" if language == "en" else "ary"
         text = self.normalize_orthography(text)
         if self.cfg.expand_abbreviations:
             text = self.expand_abbreviations(text, lang)

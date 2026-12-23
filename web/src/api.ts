@@ -1,16 +1,16 @@
 import { Client, handle_file } from "@gradio/client";
+import type { ClipKey } from "./data";
 
 export interface Speaker {
   speaker_id: string;
   name: string;
   gender: "male" | "female";
-  tag: string;
-  reference_text: string;
+  clips: ClipKey[];
   audio_url: string;
   mine: boolean;
 }
 
-export type Language = "ary" | "arb" | "en";
+export type Language = "ary" | "en";
 
 export interface Info {
   version: string;
@@ -18,6 +18,7 @@ export interface Info {
   device: string;
   mock: boolean;
   max_chars: number;
+  tashkeel: boolean; // a free Gemini is reachable
   speakers: Speaker[];
   examples: Record<Language, string[]>;
 }
@@ -38,6 +39,7 @@ export interface SynthRequest {
   numStep: number;
   speed: number;
   normalize: boolean;
+  tashkeel: boolean;
 }
 
 interface FileOut {
@@ -68,16 +70,16 @@ function client(): Promise<Client> {
 
 function errorText(e: unknown): string {
   const m = typeof e === "string" ? e : (e as { message?: unknown } | null)?.message;
-  return typeof m === "string" && m ? m : "وقع شي مشكل، عاود جرب";
+  return typeof m === "string" && m ? m : "Something went wrong. Try again.";
 }
 
 export class ApiError extends Error {}
 
-const payload = (r: SynthRequest): unknown[] => [r.text, r.language, r.speaker, r.model, r.numStep, r.speed, r.normalize];
+const payload = (r: SynthRequest): unknown[] => [r.text, r.language, r.speaker, r.model, r.numStep, r.speed, r.normalize, r.tashkeel];
 
 async function fetchFile(f: FileOut): Promise<ArrayBuffer> {
   const res = await fetch(f.url ?? fileUrl(f.path));
-  if (!res.ok) throw new ApiError(`ما قدرناش نجيبو الصوت (${res.status})`);
+  if (!res.ok) throw new ApiError(`Could not fetch the audio (${res.status})`);
   return res.arrayBuffer();
 }
 
@@ -92,12 +94,24 @@ async function call<T>(endpoint: string, args: unknown[]): Promise<T> {
 
 export const getInfo = () => call<Info>("/info", []);
 
-export const normalizeText = (text: string, language: Language) => call<string>("/normalize", [text, language]);
+/** Short vowels for the Arabic words of a text. Its letters never change. */
+export const addTashkeel = (text: string) => call<string>("/tashkeel", [text]);
 
-/** Keep a voice on the server. Returns its id. Without `text`, the server writes down the words itself. */
-export const saveVoice = (name: string, gender: string, wav: Blob, text: string) =>
-  // a File (not a bare Blob): @gradio/client checks `instanceof Buffer` before Blob, which throws in browsers
-  call<string>("/save_voice", [name, gender, handle_file(new File([wav], "voice.wav", { type: "audio/wav" })), text]);
+export interface NewClip {
+  key: ClipKey;
+  wav: Blob;
+  text: string; // empty: the server writes down the words itself
+}
+
+/** Keep a voice on the server. Returns its id. */
+export const saveVoice = (name: string, gender: string, clips: NewClip[]) =>
+  call<string>("/save_voice", [
+    name,
+    gender,
+    // a File (not a bare Blob): @gradio/client checks `instanceof Buffer` before Blob, which throws in browsers
+    clips.map((c) => handle_file(new File([c.wav], `${c.key}.wav`, { type: "audio/wav" }))),
+    JSON.stringify(clips.map(({ key, text }) => ({ key, text }))),
+  ]);
 
 export const deleteVoice = (id: string) => call<string>("/delete_voice", [id]);
 

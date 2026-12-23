@@ -1,0 +1,79 @@
+[
+  {
+    "speaker_id": "moroccan_f1",
+    "name": "مغربية 1",
+    "gender": "female",
+    "tag": "الدارجة",
+    "reference_text": "تقال ليا نكتب واحد المقال على السياسة ولكن معرفتش منين نبدا"
+  },
+  {
+    "speaker_id": "moroccan_f2",
+    "name": "مغربية 2",
+    "gender": "female",
+    "tag": "الدارجة",
+    "reference_text": "ما كيعجبنيش نطير كاع فاش يكون الجو خايب بحال اليوما"
+  },
+  {
+    "speaker_id": "moroccan_f3",
+    "name": "مغربية 3",
+    "gender": "female",
+    "tag": "الدارجة",
+    "reference_text": "غيخصك تحاول تنعس شوية راه غادي يهدأ من التوتر ديالك"
+  },
+  {
+    "speaker_id": "moroccan_f4",
+    "name": "مغربية 4",
+    "gender": "female",
+    "tag": "الدارجة",
+    "reference_text": "خاصك تبدل الطريقة د المعاملة ديالك"
+  },
+  {
+    "speaker_id": "moroccan_m1",
+    "name": "مغربي 1",
+    "gender": "male",
+    "tag": "الدارجة",
+    "reference_text": "غالبا كيوريوني ولادي كيفاش نشعلو ونكتب الإيميل ولكن"
+  },
+  {
+    "speaker_id": "moroccan_m2",
+    "name": "مغربي 2",
+    "gender": "male",
+    "tag": "الدارجة",
+    "reference_text": "الطبيب غالبا غيقول لا داكشي علاش غادي نخرج ونشري قرعة ديال الما ونخزنها"
+  },
+  {
+    "speaker_id": "moroccan_m3",
+    "name": "مغربي 3",
+    "gender": "male",
+    "tag": "الدارجة",
+    "reference_text": "شوف على منظر شحال زين هاد البحر ديال الضباب"
+  },
+  {
+    "speaker_id": "fusha_f",
+    "name": "فصحى 1",
+    "gender": "female",
+    "tag": "الفصحى",
+    "reference_text": "التعلم المستمر هو المفتاح الحقيقي للتقدم في الحياة، فلا تتوقف عن السؤال."
+  },
+  {
+    "speaker_id": "fusha_m",
+    "name": "فصحى 2",
+    "gender": "male",
+    "tag": "الفصحى",
+    "reference_text": "المدينة القديمة هادئة في الصباح، ومزدحمة في المساء، وجميلة في كل وقت."
+  },
+  {
+    "speaker_id": "english_f",
+    "name": "إنجليزية",
+    "gender": "female",
+    "tag": "English",
+    "reference_text": "Good morning, and welcome back. Today we are going to look at something new."
+  },
+  {
+    "speaker_id": "english_m",
+    "name": "إنجليزي",
+    "gender": "male",
+    "tag": "English",
+    "reference_text": "If you only remember one thing from this video, make it this one simple idea."
+  }
+]

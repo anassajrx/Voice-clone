@@ -8,8 +8,8 @@ function about(s: Speaker): string {
   const has = (k: Speaker["clips"][number]) => s.clips.includes(k);
   if (!s.mine) return has("en") ? "English" : "Darija";
   const langs = [has("ary") && "Darija", has("en") && "English"].filter(Boolean).join(" + ");
-  const styles = s.clips.length - (has("ary") ? 1 : 0) - (has("en") ? 1 : 0);
-  return styles ? `${langs} · ${styles} style${styles > 1 ? "s" : ""}` : langs;
+  const tones = new Set(s.clips.filter((k) => k !== "ary" && k !== "en").map((k) => k.replace("_en", ""))).size;
+  return tones ? `${langs} · ${tones} tone${tones > 1 ? "s" : ""}` : langs;
 }
 
 /** The voices, as a row of spheres. Yours come first. */

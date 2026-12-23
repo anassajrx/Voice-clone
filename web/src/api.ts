@@ -19,6 +19,7 @@ export interface Info {
   mock: boolean;
   max_chars: number;
   tashkeel: boolean; // a free Gemini is reachable
+  cleaning: boolean; // recordings can be cleaned of noise
   speakers: Speaker[];
   examples: Record<Language, string[]>;
 }
@@ -96,6 +97,12 @@ export const getInfo = () => call<Info>("/info", []);
 
 /** Short vowels for the Arabic words of a text. Its letters never change. */
 export const addTashkeel = (text: string) => call<string>("/tashkeel", [text]);
+
+/** A recording without its noise. */
+export async function cleanRecording(wav: Blob): Promise<Blob> {
+  const out = await call<FileOut>("/clean", [handle_file(new File([wav], "recording.wav", { type: "audio/wav" }))]);
+  return new Blob([await fetchFile(out)], { type: "audio/wav" });
+}
 
 export interface NewClip {
   key: ClipKey;

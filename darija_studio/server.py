@@ -5,7 +5,7 @@ Darija Studio web server: a React UI on top of a small Gradio API.
     /voices/<id> the clip of a voice
     everything else: the Gradio app
 
-Gradio endpoints: info, tashkeel, save_voice, delete_voice, synthesize, stream.
+Gradio endpoints: info, tashkeel, clean, save_voice, delete_voice, synthesize, stream.
 
     DARIJA_MOCK=1 python -m darija_studio.server     # no model or GPU: fake audio, for UI work
 
@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 import uuid
 from typing import Optional, Sequence
@@ -27,6 +28,7 @@ import numpy as np
 
 from . import __version__
 from .engine import LANGUAGES, MODELS, GenerationParams, plan_chunks, with_pause
+from . import cleaning
 from .speakers import CLIPS, LANGUAGE_CLIPS, Clip, SpeakerRegistry
 from .tags import STYLES, parse
 from .tashkeel import Ask, Tashkeel
@@ -58,6 +60,9 @@ EXAMPLES = {
 }
 
 # one dir for every generated wav (also whitelisted for Gradio file serving)
+# Direction marks that come with text copied from chats and web pages, and from our own editor.
+_INVISIBLE = re.compile("[\u200b\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]")
+
 _OUT_DIR = os.path.join(tempfile.gettempdir(), "darija_studio_out")
 os.makedirs(_OUT_DIR, exist_ok=True)
 
@@ -128,7 +133,7 @@ def _error(message: str) -> Exception:
 
 
 def _check_text(text: Optional[str]) -> str:
-    text = (text or "").strip()
+    text = _INVISIBLE.sub("", text or "").strip()
     if not text:
         raise _error("Write something first")
     if len(text) > MAX_CHARS:
@@ -165,6 +170,7 @@ def api_info() -> dict:
         "mock": _STATE["device"] == "mock",
         "max_chars": MAX_CHARS,
         "tashkeel": _STATE["tashkeel"].available,
+        "cleaning": cleaning.available(),
         "speakers": [{**s.to_public(), "audio_url": f"voices/{s.speaker_id}"} for s in _STATE["voices"].all()],
         "examples": EXAMPLES,
     }
@@ -175,6 +181,17 @@ def api_tashkeel(text: str) -> str:
         return _STATE["tashkeel"](_check_text(text))
     except RuntimeError:
         raise _error("The free AI for tashkeel did not answer. It may have reached its limit. Try again later, or add the marks by hand.")
+
+
+def api_clean(recording) -> str:
+    """A recording without its noise, for the user to hear and then clone."""
+    target = os.path.join(_OUT_DIR, f"clean_{uuid.uuid4().hex}.wav")
+    try:
+        cleaning.clean_file(str(recording), target)
+    except Exception:
+        log.exception("Cleaning failed")
+        raise _error("This recording could not be cleaned, so it is used as it is")
+    return target
 
 
 def api_save_voice(name, gender, files, meta) -> str:
@@ -247,6 +264,7 @@ def build_api():
             language = gr.Textbox()
             model = gr.Textbox()
             speaker = gr.Textbox()
+            recording = gr.File(type="filepath")
             files = gr.File(type="filepath", file_count="multiple")
             meta = gr.Textbox()
             num_step = gr.Number()
@@ -260,6 +278,7 @@ def build_api():
         inputs = [text, language, speaker, model, num_step, speed, normalize, tashkeel]
         btn.click(api_info, None, out_json, api_name="info", concurrency_limit=None)
         btn.click(api_tashkeel, [text], out_text, api_name="tashkeel", concurrency_limit=4)
+        btn.click(api_clean, [recording], out_file, api_name="clean", concurrency_limit=1)
         btn.click(api_delete_voice, [speaker], out_text, api_name="delete_voice")
         # One GPU: jobs wait for each other.
         gpu = dict(concurrency_id="gpu", concurrency_limit=1)
@@ -280,6 +299,8 @@ def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Opti
     tashkeel:     where to ask for tashkeel, in order (see ``tashkeel.py``). Empty: no tashkeel.
     """
     _STATE["voices"] = SpeakerRegistry(voices_dir)
+    if cleaning.available():
+        threading.Thread(target=cleaning.warm_up, daemon=True).start()
     _STATE["tashkeel"] = Tashkeel(*tashkeel)
     _STATE["labels"] = {k: MODELS[k][0] for k in models}
     if mock:

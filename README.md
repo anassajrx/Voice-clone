@@ -10,14 +10,20 @@ Write Moroccan Darija mixed with English, and hear it in your own voice. Runs in
 ## Writing a script
 
 - **Languages:** Darija in Arabic letters, English in Latin letters, in the same sentence. Or a script in English alone.
-- **Styles:** `[energetic]`, `[dramatic]`, `[calm]`, `[slow]`, `[fast]`. Each lasts until the next one, `[normal]`, or the end of the line. The model copies the way a clip is spoken, so `energetic`, `dramatic` and `calm` are strongest when you record yourself in that style while cloning. Without that recording they change only the tempo, volume and pauses.
+- **Tones:** `[energetic]`, `[happy]`, `[dramatic]`, `[serious]`, `[calm]`, `[sad]`, `[crying]`, `[angry]`, `[shouting]`, `[sarcastic]`, `[curious]`, `[nervous]`, `[tired]`, `[laughing]`, `[surprised]`, and the ElevenLabs names for them (`[excited]`, `[mischievous]`, `[scared]`...). Each lasts until the next one, `[normal]`, or the end of the line. The model copies the way a clip is spoken, so record yourself in each tone while cloning, in Darija and in English. A tone you did not record borrows the closest one, or changes only the tempo, volume and pauses.
+- **Tempo:** `[slow]`, `[fast]`.
 - **Pauses:** `[short pause]`, `[pause]`, `[long pause]`, `[pause 2s]`.
-- **Sounds:** `[laughs]`, `[sighs]`, `[surprised]`.
+- **Sounds:** `[laughs]`, `[sighs]`, `[gasps]`. If you recorded yourself laughing, a sentence with a laugh is said that way.
 - **Tashkeel:** added automatically by a free Gemini model, through Colab (no key) or a free `GEMINI_API_KEY`. Only the marks are used, never a changed letter, and marks you write by hand are kept.
+- **Arabic and English together:** every line gets its right direction, also in text pasted from a chat or a PDF. **Copy** gives a version that reads correctly in other apps.
+
+## Cloning
+
+Recordings are cleaned of noise with [DPDFNet](https://github.com/ceva-ip/DPDFNet) (Apache-2.0) before they are cloned, on the studio's own machine. Switch **Clean sound** off to compare.
 
 ## Code
 
-- `darija_studio/`: the server, the speech engine, tags, tashkeel, Moroccan number reading, and the voices.
+- `darija_studio/`: the server, the speech engine, tags, tashkeel, noise cleaning, Moroccan number reading, and the voices.
 - `web/`: the interface (React). After a change, run `npm install && npm run build` there. The result goes in `darija_studio/webui`.
 - `DARIJA_MOCK=1 python -m darija_studio.server` opens the interface without a model or GPU, with fake audio.
 

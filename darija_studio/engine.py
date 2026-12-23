@@ -18,8 +18,9 @@ from typing import Dict, Iterator, List, Optional, Tuple
 import numpy as np
 
 from .normalization import ArabicNormalizer, strip_diacritics
+from .cleaning import level
 from .speakers import Clip, Speaker
-from .tags import STYLES, Style, parse
+from .tags import STYLES, TONE_SOUNDS, Section, Style, parse
 
 log = logging.getLogger("darija_studio")
 
@@ -178,10 +179,38 @@ def with_pause(wav: np.ndarray, sr: int, pause: float) -> np.ndarray:
     return np.concatenate([np.asarray(wav, dtype=np.float32), np.zeros(int(sr * pause), dtype=np.float32)])
 
 
-def _louder(wav: np.ndarray, gain: float) -> np.ndarray:
-    """Change the volume without clipping."""
-    peak = float(np.abs(wav).max()) if len(wav) else 0.0
-    return wav if gain == 1 or not peak else wav * min(gain, max(1.0, 0.98 / peak) if gain > 1 else gain)
+STYLE_GAP = 0.15        # silence where the tone changes inside a line, like taking a breath
+
+
+def _smooth(wav: np.ndarray, sr: int, gain: float) -> np.ndarray:
+    """Make a piece fit the ones around it: same loudness, soft edges. Clips recorded in
+    different tones are never equally loud, and that is what makes a change of tone jump."""
+    wav = np.array(level(np.asarray(wav, dtype=np.float32), sr, gain))
+    n = min(sr // 100, len(wav) // 4)
+    fade = np.linspace(0, 1, n, dtype=np.float32)
+    wav[:n] *= fade
+    wav[len(wav) - n:] *= fade[::-1]
+    return wav
+
+
+def _with_sounds(section: Section, voice: Speaker) -> List[Section]:
+    """Give a sentence with a laugh to the clip of the user laughing, if there is one."""
+    def style_of(text: str) -> Optional[str]:
+        return "laughing" if "[laughter]" in text else None
+
+    if section.style or not style_of(section.text) or not {"laughing", "laughing_en"} & set(voice.clips):
+        return [section]
+    out: List[Section] = []
+    for sentence in _SENT_END.split(section.text):
+        style = style_of(sentence)
+        alone = not re.search(r"\w", re.sub(r"\[[^\]]*\]", "", sentence))
+        if out and (alone or out[-1].style == style):       # a laugh after a sentence belongs to it
+            out[-1].text += " " + sentence
+            out[-1].style = out[-1].style or style
+        else:
+            out.append(Section(sentence, style))
+    out[-1].pause = section.pause
+    return out
 
 
 class DarijaTTS:
@@ -219,12 +248,19 @@ class DarijaTTS:
                params: Optional[GenerationParams] = None) -> Iterator[np.ndarray]:
         """Yield the audio piece by piece, each with the pause that follows it."""
         params = params or GenerationParams()
-        for section in parse(text):
+        sections = [part for section in parse(text) for part in _with_sounds(section, voice)]
+        for i, section in enumerate(sections):
             clip, recorded = voice.clip(language, section.style)
             style = STYLES.get(section.style, Style())
-            # A clip recorded in the style already has its tempo and energy.
-            speed, gain = (1.0, 1.0) if recorded else (style.speed, style.gain)
-            for chunk, pause in plan_chunks(section.text):
+            speed = 1.0 if recorded else style.speed      # a recorded clip has its own tempo
+            sound = TONE_SOUNDS.get(section.style)
+            if sound and sound not in section.text and not recorded:
+                section.text = f"{sound} {section.text}"
+            end = section.pause or (STYLE_GAP if i + 1 < len(sections) else 0.0)
+            chunks = plan_chunks(section.text, last_pause=end)
+            for n, (chunk, pause) in enumerate(chunks):
+                if n + 1 < len(chunks):              # the last pause is the one the writer asked for
+                    pause *= style.pauses
                 if normalize:
                     chunk = self.normalizer.normalize(chunk, language=language)
                 if not re.search(r"\w", chunk):
@@ -232,10 +268,7 @@ class DarijaTTS:
                 wav = self.model.generate(
                     text=chunk, language=language, voice_clone_prompt=self._prompt(clip),
                     **replace(params, speed=params.speed * speed).as_kwargs())[0]
-                wav = _louder(np.asarray(wav, dtype=np.float32), gain)
-                yield with_pause(wav, self.sampling_rate, pause * style.pauses)
-            if section.pause:
-                yield np.zeros(int(self.sampling_rate * section.pause), dtype=np.float32)
+                yield with_pause(_smooth(wav, self.sampling_rate, style.gain), self.sampling_rate, pause)
 
     def transcribe(self, path: str) -> str:
         """Write down what a clip says (Whisper, loaded on first use)."""

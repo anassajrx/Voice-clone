@@ -430,6 +430,43 @@ small {
   gap: 12px;
   padding: 16px 16px 0;
 }
+.editor-tools {
+  display: flex;
+  gap: 16px;
+}
+.tone-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  width: 100%;
+  margin-top: 20px;
+}
+.tone-grid button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: start;
+}
+.tone-grid button:hover {
+  background: var(--taupe);
+}
+.tone-grid button > svg,
+.tone-grid small {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.switch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
 .page {
   position: relative;
   padding: 16px 0 8px;
@@ -444,6 +481,7 @@ small {
   font-size: 20px;
   line-height: 2;
   text-align: start;
+  unicode-bidi: plaintext; /* each line has its own direction */
   white-space: pre-wrap;
   overflow-wrap: break-word;
   word-break: normal;
@@ -647,7 +685,7 @@ small {
   background: var(--ash);
   transition: background 0.15s;
 }
-.toggle[aria-checked="true"] .switch {
+[role="switch"][aria-checked="true"] .switch {
   background: var(--ink);
 }
 .switch i {
@@ -837,9 +875,14 @@ small {
   font-weight: 500;
   color: var(--smoke);
 }
-.steps button small {
-  font-weight: 400;
-  font-size: 12px;
+.clone-phrase mark {
+  margin-inline-end: 6px;
+  padding: 2px 12px;
+  border-radius: 9999px;
+  background: var(--stone);
+  color: var(--ink);
+  font-size: 0.7em;
+  vertical-align: 0.12em;
 }
 .steps button:hover:not(:disabled) {
   color: var(--ink);

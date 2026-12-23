@@ -9,7 +9,7 @@ import Player from "./components/Player";
 import Settings, { DEFAULT_PARAMS, type Params } from "./components/Settings";
 import Sphere from "./components/Sphere";
 import VoiceRow from "./components/VoiceRow";
-import { direction } from "./data";
+import { align, bare, direction } from "./bidi";
 import { stopPreview, useEngine, useToasts } from "./hooks";
 
 interface Item {
@@ -40,7 +40,7 @@ export default function App() {
   const [info, setInfo] = useState<Info | null>(null);
   const [offline, setOffline] = useState(false);
 
-  const [text, setText] = useState(FIRST_TEXT);
+  const [text, setText] = useState(() => align(FIRST_TEXT));
   const [language, setLanguage] = useState<Language>("ary");
   const [speaker, setSpeaker] = useState<string | null>(null);
   const [model, setModel] = useState("");
@@ -120,7 +120,7 @@ export default function App() {
 
   const generate = async () => {
     if (busy) return;
-    const t = text.trim();
+    const t = bare(text).trim();
     if (!t) return push("info", "Write something first");
     if (t.length > maxChars) return push("error", `That is too long. The limit is ${maxChars} characters.`);
     if (!info) return push("error", "The model is still loading");
@@ -304,6 +304,7 @@ export default function App() {
       <AnimatePresence>
         {cloning && (
           <Clone
+            canClean={!!info?.cleaning}
             onClose={() => setCloning(false)}
             onToast={push}
             onSaved={(id) => {

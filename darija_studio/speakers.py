@@ -4,7 +4,8 @@ A voice is a set of short clips, each with the exact words said in it:
 
 * ``ary`` and ``en``: the voice speaking Darija and English. Each language is read with its own
   clip, so English comes out with the accent the person has in English.
-* ``energetic``, ``dramatic``, ``calm``: optional, used by the tags of the same name.
+* One per tone of ``tags.TONES`` and language (``angry``, ``angry_en``): optional, used by the
+  tags of the same name.
 
 User voices live in a folder of their own (Google Drive on Colab), as ``<id>.json`` plus one
 wav per clip, so they survive restarts.
@@ -23,10 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .tags import NEAREST, TONES
+
 BUILT_IN_DIR = Path(__file__).resolve().parent / "voices"
 LANGUAGE_CLIPS = ("ary", "en")
-STYLE_CLIPS = ("energetic", "dramatic", "calm")
-CLIPS = LANGUAGE_CLIPS + STYLE_CLIPS
+CLIPS = LANGUAGE_CLIPS + tuple(tone + suffix for tone in TONES for suffix in ("", "_en"))
 _ID = re.compile(r"mine_[0-9a-f]{12}")
 
 
@@ -45,9 +47,12 @@ class Speaker:
     mine: bool = False
 
     def clip(self, language: str, style: Optional[str] = None) -> Tuple[Clip, bool]:
-        """The clip to imitate, and whether it was recorded in `style`."""
-        if style in self.clips:
-            return self.clips[style], True
+        """The clip to imitate, and whether it was recorded in `style` (or the closest tone)."""
+        for tone in (style, NEAREST.get(style)):
+            keys = (f"{tone}_en", tone) if language == "en" else (tone, f"{tone}_en")
+            for key in keys:
+                if key in self.clips:
+                    return self.clips[key], True
         for key in (language, *LANGUAGE_CLIPS):
             if key in self.clips:
                 return self.clips[key], False

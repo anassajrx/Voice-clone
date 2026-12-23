@@ -1,7 +1,8 @@
-import { Eraser, PenLine, Shuffle, Sparkles, Square, Tag } from "lucide-react";
+import { Copy, Eraser, PenLine, Shuffle, Sparkles, Square, Tag } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { addTashkeel, type Language } from "../api";
-import { DIACRITICS_RE, direction, MARKS, TAGS } from "../data";
+import { align, bare, direction, forOtherApps, moveCaret, tidy } from "../bidi";
+import { DIACRITICS_RE, MARKS, TAGS } from "../data";
 import { Tabs } from "./ui";
 
 const LETTER = /[ء-ي]/;
@@ -53,12 +54,38 @@ export default function Editor({
     el.style.height = `${Math.max(240, el.scrollHeight)}px`;
   }, [text]);
 
+  const caretAt = useRef<number | null>(null);
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    if (caretAt.current === null) return;
+    ta.current?.focus({ preventScroll: true });
+    ta.current?.setSelectionRange(caretAt.current, caretAt.current);
+    caretAt.current = null;
+  });
+
   const setWithCaret = (value: string, caret: number) => {
-    onText(value);
-    requestAnimationFrame(() => {
-      ta.current?.focus({ preventScroll: true });
-      ta.current?.setSelectionRange(caret, caret);
-    });
+    const next = align(value);
+    caretAt.current = moveCaret(value, caret, next);
+    onText(next);
+    redraw((n) => n + 1);
+  };
+
+  const type = (value: string, caret: number, composing: boolean) => {
+    if (composing) return onText(value); // a phone keyboard is mid-word: do not touch it
+    // Backspace that only hit an invisible mark: take out the line break before it, as expected.
+    if (value.length < text.length && caret > 0 && value[caret - 1] === "\n" && bare(value) === bare(text))
+      return setWithCaret(value.slice(0, caret - 1) + value.slice(caret), caret - 1);
+    if (align(value) === value) onText(value);
+    else setWithCaret(value, caret);
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(forOtherApps(text));
+      onToast("ok", "Copied. It will read in the right order in Notion, WhatsApp and other apps.");
+    } catch {
+      onToast("error", "Your browser did not allow copying");
+    }
   };
 
   const insertTag = (tag: string) => {
@@ -91,7 +118,7 @@ export default function Editor({
     if (marking || !LETTER.test(text)) return;
     setMarking(true);
     try {
-      onText(await addTashkeel(text));
+      onText(align(await addTashkeel(bare(text))));
       setTray("marks");
     } catch (e) {
       onToast("error", (e as Error).message);
@@ -101,8 +128,8 @@ export default function Editor({
   };
 
   const example = () => {
-    const others = examples.filter((x) => x !== text);
-    if (others.length) onText(others[Math.floor(Math.random() * others.length)]);
+    const others = examples.filter((x) => x !== bare(text));
+    if (others.length) onText(align(others[Math.floor(Math.random() * others.length)]));
   };
 
   const keepFocus = (e: React.MouseEvent) => e.preventDefault();
@@ -119,10 +146,16 @@ export default function Editor({
             { value: "en", label: "English" },
           ]}
         />
-        <button className="text-btn" onClick={example} disabled={!examples.length}>
-          <Shuffle size={14} />
-          Example
-        </button>
+        <span className="editor-tools">
+          <button className="text-btn" onClick={() => void copy()} disabled={!bare(text)} title="Copy with Arabic and English in the right order, for any app">
+            <Copy size={14} />
+            Copy
+          </button>
+          <button className="text-btn" onClick={example} disabled={!examples.length}>
+            <Shuffle size={14} />
+            Example
+          </button>
+        </span>
       </div>
 
       <div className="page">
@@ -138,7 +171,14 @@ export default function Editor({
           disabled={marking}
           aria-label="Script"
           placeholder={language === "en" ? "Write what you want to hear…" : "كتب هنا شنو بغيتي تسمع، and mix in English…"}
-          onChange={(e) => onText(e.target.value)}
+          onChange={(e) => type(e.target.value, e.target.selectionStart, (e.nativeEvent as InputEvent).isComposing)}
+          onCompositionEnd={(e) => type(e.currentTarget.value, e.currentTarget.selectionStart, false)}
+          onPaste={(e) => {
+            const pasted = tidy(e.clipboardData.getData("text/plain"));
+            if (!pasted) return;
+            e.preventDefault();
+            document.execCommand("insertText", false, pasted); // keeps undo working
+          }}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
@@ -190,8 +230,8 @@ export default function Editor({
             )}
           </>
         )}
-        <span className={`count${text.length > maxChars ? " over" : ""}`}>
-          {text.length.toLocaleString("en")} / {maxChars.toLocaleString("en")}
+        <span className={`count${bare(text).length > maxChars ? " over" : ""}`}>
+          {bare(text).length.toLocaleString("en")} / {maxChars.toLocaleString("en")}
         </span>
         {busy && canStop ? (
           <button className="pill solid" onClick={onStop}>

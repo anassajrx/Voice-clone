@@ -5,7 +5,7 @@ Write Moroccan Darija mixed with English, and hear it in your own voice. Runs in
 | Notebook | What it does | Colab | Kaggle |
 |---|---|---|---|
 | `darija_studio.ipynb` | **Start here.** Opens the studio: clone your voice in about 2 minutes, then generate. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_studio.ipynb) | [Open](https://www.kaggle.com/kernels/welcome?src=https://github.com/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_studio.ipynb) |
-| `darija_train_my_voice.ipynb` | Optional. Trains the model on the voice you saved in the studio, plus any lines you add. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_train_my_voice.ipynb) | [Open](https://www.kaggle.com/kernels/welcome?src=https://github.com/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_train_my_voice.ipynb) |
+| `darija_train_my_voice.ipynb` | Optional. Trains the model on the voice you saved in the studio, plus one long recording you can upload. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_train_my_voice.ipynb) | [Open](https://www.kaggle.com/kernels/welcome?src=https://github.com/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_train_my_voice.ipynb) |
 
 ## Writing a script
 

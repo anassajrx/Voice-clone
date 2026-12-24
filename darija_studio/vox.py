@@ -16,7 +16,7 @@ from typing import Optional
 
 import numpy as np
 
-from .engine import DarijaTTS, GenerationParams
+from .engine import DarijaTTS, GenerationParams, Pace
 
 # How to ask for each tone. Short and plain works best.
 INSTRUCTIONS = {
@@ -53,6 +53,7 @@ def _tempo(wav: np.ndarray, sr: int, speed: float) -> np.ndarray:
 
 
 class VoxTTS(DarijaTTS):
+    main_first = False
     borrows_tones = False       # it can be asked for the exact tone instead
 
     def __init__(self, model):
@@ -78,7 +79,7 @@ class VoxTTS(DarijaTTS):
         sf.write(path, audio, self.sampling_rate)
         return path
 
-    def _say(self, text: str, prompt: str, language: str, params: GenerationParams, style: Optional[str], recorded: bool) -> np.ndarray:
+    def _say(self, text: str, prompt: str, pace: Pace, language: str, params: GenerationParams, style: Optional[str], recorded: bool) -> np.ndarray:
         text = re.sub(r"\[[^\]]*\]", lambda m: SOUNDS.get(m.group(), ""), text)
         text = re.sub(r"[()]", " ", text).strip()          # brackets are for the instruction
         if style and not recorded:

@@ -258,6 +258,11 @@ SYMBOL_WORDS = {"@": ("آت", "at"), "&": ("و", "and"), "+": ("زائد", "plus
 AR_LETTERS = "ء-ي"
 WORD_RE = re.compile(f"[A-Za-z]+|[{AR_LETTERS}]+")
 URL_RE = re.compile(r"\b(?:https?://|www\.)\S+\b")
+# Capitals said letter by letter, and the short words people write in capitals to stress them.
+ACRONYM_RE = re.compile(r"(?<![A-Za-z.\[])([A-Z]{2,3}|HTML|HTTP|HTTPS|CRM|RTX|GTX|USB|SSD|HDMI)(?![A-Za-z\]])\.?")
+CAPITAL_WORDS = {"OK", "NO", "YES", "NOT", "NOW", "NEW", "ALL", "THE", "AND", "BUT", "FOR", "YOU", "WE", "IT", "IS", "MY",
+                 "SO", "GO", "ME", "ONE", "TOP", "BIG", "OUT", "UP", "ON", "IN", "TO", "OR", "IF", "DO", "BE", "HE", "HOW",
+                 "WHY", "WHO", "WAY", "DAY", "GET", "SEE", "CAN", "RAM", "SIM", "GIF", "APP", "ROM", "ZIP"}
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
 HANDLE_RE = re.compile(r"(?<!\w)@(\w+)")
 DOMAIN_RE = re.compile(r"\b([A-Za-z0-9-]+)\.(com|net|org|io|ai|ma|co|me|dev|app|edu|gov)\b", re.I)
@@ -424,6 +429,13 @@ class ArabicNormalizer:
             text = text.replace(sym, f" {en if lang == 'en' else ar} ")
         return text
 
+    def spell_acronyms(self, text: str) -> str:
+        """"AI" -> "A.I.", which is said letter by letter. A line all in capitals is left alone."""
+        if len(re.findall(r"\b[A-Z]{2,}\b", text)) > 3 and not re.search(r"[a-z\u0621-\u064a]", text):
+            return text
+        return ACRONYM_RE.sub(lambda m: m.group(1) if m.group(1) in CAPITAL_WORDS
+                              else ".".join(m.group(1)) + ".", text)
+
     # ---------------------------------------------------------------- helpers
     @staticmethod
     def _lang(text: str, m: re.Match, lang: str) -> str:
@@ -449,6 +461,7 @@ class ArabicNormalizer:
             return ""
         lang = "en" if language == "en" else "ary"
         text = self.normalize_orthography(text)
+        text = re.sub(r"(?<=[a-z])(?=GPT)|(?<=GPT)-?(?=\d)", " ", text)      # ChatGPT, GPT-4
         if self.cfg.expand_abbreviations:
             text = self.expand_abbreviations(text, lang)
             text = self.expand_units(text, lang)
@@ -463,6 +476,7 @@ class ArabicNormalizer:
         text = self.expand_symbols(text, lang)
         if self.cfg.transliterate_names and lang != "en":   # English names -> Arabic (e.g. Ahmed -> أحمد)
             text = self.transliterate_names(text)
+        text = self.spell_acronyms(text)
         text = re.sub(r"\s+", " ", text)
         return re.sub(r" ([.،,!?؟؛;:])", r"\1", text).strip()
 

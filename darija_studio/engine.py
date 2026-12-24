@@ -13,6 +13,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
@@ -30,8 +31,8 @@ LANGUAGES = ("ary", "en")        # Darija (with English words in it), English
 # Models trained further on a few Moroccan voices pull every clone towards those voices, so the
 # first two are the ones made to clone anyone. Lahgtna is there for its Darija accent.
 MODELS = {
-    "vox": ("VoxCPM2", "openbmb/VoxCPM2"),
     "omni": ("OmniVoice", "k2-fsa/OmniVoice"),
+    "vox": ("VoxCPM2", "openbmb/VoxCPM2"),
     "lahgtna": ("Lahgtna", "oddadmix/lahgtna-omnivoice-v2"),
 }
 
@@ -183,7 +184,9 @@ def with_pause(wav: np.ndarray, sr: int, pause: float) -> np.ndarray:
     return np.concatenate([np.asarray(wav, dtype=np.float32), np.zeros(int(sr * pause), dtype=np.float32)])
 
 
-MAX_REFERENCE = 20.0    # seconds of voice the model gets to imitate; more does not make it closer
+# Seconds of voice the model gets to imitate. The two long readings of a cloned voice fit whole:
+# cut to their first sentences, the English words inside Darija came out wrong.
+MAX_REFERENCE = 40.0
 STYLE_GAP = 0.15        # silence where the tone changes inside a line, like taking a breath
 
 
@@ -197,6 +200,79 @@ def _read(path: str, sr: int) -> np.ndarray:
         import torchaudio
         audio = torchaudio.functional.resample(torch.from_numpy(audio), rate, sr).numpy()
     return audio
+
+
+def _drop_strays(wav: np.ndarray, sr: int) -> np.ndarray:
+    """Without a click or a breath left alone at an end, more than a second away from the speech."""
+    step = sr // 50
+    n = len(wav) // step
+    if not n:
+        return wav
+    peaks = np.abs(wav[:n * step]).reshape(n, step).max(axis=1)
+    loud = np.flatnonzero(peaks > 0.03 * max(peaks.max(), 1e-6))
+    runs = np.split(loud, np.flatnonzero(np.diff(loud) > 50) + 1)
+    while len(runs) > 1 and runs[-1][-1] - runs[-1][0] < 35:
+        runs.pop()
+    while len(runs) > 1 and runs[0][-1] - runs[0][0] < 35:
+        runs.pop(0)
+    return wav[max(0, runs[0][0] - 10) * step:(runs[-1][-1] + 10) * step]
+
+
+def _tight(wav: np.ndarray, sr: int) -> np.ndarray:
+    """Without the long silences: a model that hears them speaks slowly and stops between words."""
+    from omnivoice.utils.audio import remove_silence
+    out = np.asarray(remove_silence(_drop_strays(wav, sr)[None], sr, mid_sil=200, lead_sil=100, trail_sil=200), dtype=np.float32).reshape(-1)
+    return out if len(out) > sr // 2 else wav
+
+
+# --------------------------------------------------------------------------- tempo
+# OmniVoice has to be told how long the audio will be. Its own guess uses one tempo for the whole
+# reference, but written Darija leaves its vowels out, so a letter of it goes by at another speed
+# than an English one. With both languages in the reference, everything came out slow.
+_LATIN_RUN = re.compile(r"[A-Za-z][A-Za-z'’. -]*")
+_SPELLED = re.compile(r"(?:[A-Z]\.){2,}")       # "A.I.", as the normalizer writes "AI"
+LETTER_SECONDS = 0.24                           # one letter said by its name
+ARABIC_PACE = 1.5                               # letters of Darija per second, against English ones
+
+
+@lru_cache(maxsize=1)
+def _estimator():
+    from omnivoice.utils.duration import RuleDurationEstimator
+    return RuleDurationEstimator()
+
+
+def _weights(text: str) -> Tuple[float, float, int]:
+    """How much there is to say in `text`: Arabic letters, English ones, and letters said by name."""
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    named = sum(len(m.group()) // 2 for m in _SPELLED.finditer(text))
+    text = _SPELLED.sub(" ", text)
+    weigh = _estimator().calculate_total_weight
+    english = weigh(" ".join(_LATIN_RUN.findall(text)))
+    return weigh(_LATIN_RUN.sub(" ", text)), english, named
+
+
+@dataclass
+class Pace:
+    """How fast the voice speaks each language, in letters (weighted) per second."""
+    arabic: float
+    english: float
+
+    @classmethod
+    def of(cls, clips: List[Tuple[str, float]]) -> "Pace":
+        """From the words and the seconds of each clip."""
+        rates: Dict[str, List[float]] = {"ar": [], "en": []}
+        for words, seconds in clips:
+            arabic, english, _ = _weights(words)
+            rates["ar" if arabic >= english else "en"].append((arabic + english) / max(seconds, 0.5))
+        ar, en = (sum(r) / len(r) if r else None for r in (rates["ar"], rates["en"]))
+        ar = ar or en * ARABIC_PACE
+        # Outside these, the words do not match the recording.
+        return cls(float(np.clip(ar, 10, 30)), float(np.clip(en or ar / ARABIC_PACE, 7, 20)))
+
+    def seconds(self, text: str) -> float:
+        arabic, english, named = _weights(text)
+        sounds = len(re.findall(r"\[[^\]]*\]", text))
+        return max(0.8, arabic / self.arabic + english / self.english + named * LETTER_SECONDS + sounds * 0.8 + 0.2)
 
 
 def transcribe(path: str) -> str:
@@ -256,6 +332,7 @@ class DarijaTTS:
     """OmniVoice."""
 
     borrows_tones = True        # a tone that was not recorded is read with the closest one that was
+    main_first = True           # a tone clip is a few seconds: hearing the main clip before it keeps the voice
 
     def __init__(self, model, sampling_rate: Optional[int] = None):
         self.model = model
@@ -282,32 +359,37 @@ class DarijaTTS:
     def device(self) -> str:
         return str(self.model.device)
 
-    def _prompt(self, *clips: Clip):
-        """The voice to imitate, from one clip or several in a row. Kept, so a long text does not
+    def _prompt(self, *clips: Clip, tempo: int = 0):
+        """The voice to imitate, from one clip or several in a row, and its pace
+        (from the last `tempo` clips only, if given). Kept, so a long text does not
         prepare it again for every piece."""
         budget = MAX_REFERENCE / len(clips)
-        key = tuple((c.path, os.path.getmtime(c.path), c.text) for c in clips)
+        key = tuple((c.path, os.path.getmtime(c.path), c.text) for c in clips) + (tempo,)
         if key not in self._prompts:
             if len(self._prompts) >= 16:
                 self._prompts.pop(next(iter(self._prompts)))
             sr = self.sampling_rate
-            audio, words = [], []
+            audio, words, spoken = [], [], []
             for clip in clips:
                 end, text = clip.upto(budget)
                 wav = _read(clip.path, sr)
-                audio += [level(wav[:int(end * sr)] if end else wav, sr), np.zeros(sr // 4, dtype=np.float32)]
+                wav = _tight(np.asarray(level(wav[:int(end * sr)] if end else wav, sr), dtype=np.float32), sr)
+                spoken.append((text, len(wav) / sr))
+                audio += [wav, np.zeros(sr // 5, dtype=np.float32)]
                 words.append(text if text.rstrip().endswith((".", "!", "?", "؟")) else text.rstrip() + ".")
-            self._prompts[key] = self._encode(np.concatenate(audio[:-1]), " ".join(words))
+            self._prompts[key] = self._encode(np.concatenate(audio[:-1]), " ".join(words)), Pace.of(spoken[-tempo:])
         return self._prompts[key]
 
     def _encode(self, audio: np.ndarray, words: str):
         return self.model.create_voice_clone_prompt((audio, self.sampling_rate), words)
 
-    def _say(self, text: str, prompt, language: str, params: GenerationParams, style: Optional[str], recorded: bool) -> np.ndarray:
+    def _say(self, text: str, prompt, pace: Pace, language: str, params: GenerationParams,
+             style: Optional[str], recorded: bool) -> np.ndarray:
         """One piece of audio. `recorded`: the voice in `prompt` already has the tone `style`."""
         speed = 1.0 if recorded else STYLES.get(style, Style()).speed      # a recorded clip has its own tempo
+        seconds = params.duration or pace.seconds(text) / (params.speed * speed)
         return self.model.generate(text=text, language=language, voice_clone_prompt=prompt,
-                                   **replace(params, speed=params.speed * speed).as_kwargs())[0]
+                                   **replace(params, speed=1.0, duration=seconds).as_kwargs())[0]
 
     def stream(self, text: str, *, voice: Speaker, language: str = "ary", normalize: bool = True,
                params: Optional[GenerationParams] = None) -> Iterator[np.ndarray]:
@@ -321,7 +403,12 @@ class DarijaTTS:
         for i, section in enumerate(sections):
             clip, recorded = voice.clip(language, section.style, borrow=self.borrows_tones)
             english = voice.other_language(section.style if recorded else None) if mixed else None
-            prompt = self._prompt(*([clip, english] if english and english is not clip else [clip]))
+            clips = [clip, english] if english and english is not clip else [clip]
+            if recorded and self.main_first:
+                main = voice.clip(language)[0]
+                prompt, pace = self._prompt(main, *clips[::-1], tempo=len(clips))
+            else:
+                prompt, pace = self._prompt(*clips)
             style = STYLES.get(section.style, Style())
             sound = TONE_SOUNDS.get(section.style)
             if sound and sound not in section.text and not recorded:
@@ -335,7 +422,7 @@ class DarijaTTS:
                     chunk = self.normalizer.normalize(chunk, language=language)
                 if not re.search(r"\w", chunk):
                     continue
-                wav = self._say(chunk, prompt, language, params, section.style, recorded)
+                wav = self._say(chunk, prompt, pace, language, params, section.style, recorded)
                 yield with_pause(_smooth(wav, self.sampling_rate, style.gain), self.sampling_rate, pause)
 
     def synthesize(self, text: str, **kw) -> np.ndarray:

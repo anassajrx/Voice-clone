@@ -331,9 +331,9 @@ def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Opti
     _STATE["tts"] = {}
     _STATE["repos"] = {k: (MODELS[k][1],) for k in models}
     if adapter:
-        _STATE["labels"]["mine"] = "My model"
+        _STATE["labels"] = {"mine": "My model", **_STATE["labels"]}       # first: it is the default
         _STATE["repos"]["mine"] = (adapter_base, adapter)
-    _STATE["device"] = _model(models[0]).device          # the others are loaded when they are chosen
+    _STATE["device"] = _model(next(iter(_STATE["labels"]))).device          # the others are loaded when they are chosen
 
 
 def install_ui_routes(app) -> None:

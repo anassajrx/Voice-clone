@@ -311,13 +311,13 @@ def build_api():
 
 
 # --------------------------------------------------------------------------- app
-def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Optional[str] = None,
+def load(models=tuple(MODELS), trained: Sequence[tuple] = (),
          voices_dir: str = "my_voices", tashkeel: Sequence[Optional[Ask]] = (), mock: bool = False) -> None:
     """Load the models and the voices into the server state.
 
     models:       ids from ``engine.MODELS``.
-    adapter:      folder of a LoRA add-on trained on the user's voice, offered as one more model.
-    adapter_base: the model it was trained on. An add-on only fits that one.
+    trained:      LoRA add-ons trained on the user's voice, offered first: (name, the model it was
+                  trained on, its folder, strength). An add-on only fits the model it was trained on.
     tashkeel:     where to ask for tashkeel, in order (see ``tashkeel.py``). Empty: no tashkeel.
     """
     _STATE["voices"] = SpeakerRegistry(voices_dir)
@@ -330,9 +330,9 @@ def load(models=tuple(MODELS), adapter: Optional[str] = None, adapter_base: Opti
         return
     _STATE["tts"] = {}
     _STATE["repos"] = {k: (MODELS[k][1],) for k in models}
-    if adapter:
-        _STATE["labels"] = {"mine": "My model", **_STATE["labels"]}       # first: it is the default
-        _STATE["repos"]["mine"] = (adapter_base, adapter)
+    mine = {f"mine{n}": t for n, t in enumerate(trained)}
+    _STATE["labels"] = {**{k: t[0] for k, t in mine.items()}, **_STATE["labels"]}      # the first is the default
+    _STATE["repos"].update({k: tuple(t[1:]) for k, t in mine.items()})
     _STATE["device"] = _model(next(iter(_STATE["labels"]))).device          # the others are loaded when they are chosen
 
 

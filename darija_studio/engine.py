@@ -320,18 +320,21 @@ def _with_sounds(section: Section, voice: Speaker) -> List[Section]:
     return out
 
 
-def load_model(repo: str, adapter: Optional[str] = None) -> "DarijaTTS":
-    """The engine that runs `repo`, with the model loaded."""
+def load_model(repo: str, adapter: Optional[str] = None, strength: float = 1.0) -> "DarijaTTS":
+    """The engine that runs `repo`, with the model loaded, and the user's trained `adapter` on top.
+    `strength`: how much of the training to apply. Less keeps more of what the model knew, like English."""
     if repo == MODELS["vox"][1]:
         from .vox import VoxTTS
         return VoxTTS.from_pretrained(repo)
-    return DarijaTTS.from_pretrained(repo, adapter)
+    return DarijaTTS.from_pretrained(repo, adapter, strength)
 
 
 class DarijaTTS:
     """OmniVoice."""
 
     borrows_tones = True        # a tone that was not recorded is read with the closest one that was
+    max_reference = MAX_REFERENCE
+    max_chars = 220             # longest piece of text said in one go
     main_first = True           # a tone clip is a few seconds: hearing the main clip before it keeps the voice
 
     def __init__(self, model, sampling_rate: Optional[int] = None):
@@ -341,7 +344,7 @@ class DarijaTTS:
         self._prompts: Dict[tuple, object] = {}
 
     @classmethod
-    def from_pretrained(cls, model: str, adapter: Optional[str] = None) -> "DarijaTTS":
+    def from_pretrained(cls, model: str, adapter: Optional[str] = None, strength: float = 1.0) -> "DarijaTTS":
         """Load `model` (HF repo or folder), with the user's trained LoRA `adapter` on top if given."""
         import torch
         from omnivoice import OmniVoice
@@ -352,7 +355,14 @@ class DarijaTTS:
                                         dtype=torch.float16 if cuda else torch.float32)
         if adapter:
             from omnivoice.utils.lora import load_lora_adapter
-            net = load_lora_adapter(net, str(adapter))
+            net = load_lora_adapter(net, str(adapter), merge=False)
+            for layer in net.modules():
+                if isinstance(getattr(layer, "scaling", None), dict):
+                    layer.scaling = {name: value * strength for name, value in layer.scaling.items()}
+            engine = cls(net.merge_and_unload())
+            # It was trained on single sentences, a few seconds each: far from that, it loses its way.
+            engine.max_reference, engine.max_chars = 20.0, 110
+            return engine
         return cls(net)
 
     @property
@@ -363,7 +373,7 @@ class DarijaTTS:
         """The voice to imitate, from one clip or several in a row, and its pace
         (from the last `tempo` clips only, if given). Kept, so a long text does not
         prepare it again for every piece."""
-        budget = MAX_REFERENCE / len(clips)
+        budget = self.max_reference / len(clips)
         key = tuple((c.path, os.path.getmtime(c.path), c.text) for c in clips) + (tempo,)
         if key not in self._prompts:
             if len(self._prompts) >= 16:
@@ -414,7 +424,7 @@ class DarijaTTS:
             if sound and sound not in section.text and not recorded:
                 section.text = f"{sound} {section.text}"
             end = section.pause or (STYLE_GAP if i + 1 < len(sections) else 0.0)
-            chunks = plan_chunks(section.text, last_pause=end)
+            chunks = plan_chunks(section.text, max_chars=self.max_chars, last_pause=end)
             for n, (chunk, pause) in enumerate(chunks):
                 if n + 1 < len(chunks):              # the last pause is the one the writer asked for
                     pause *= style.pauses

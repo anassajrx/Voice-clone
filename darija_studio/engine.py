@@ -70,6 +70,7 @@ class GenerationParams:
 # Silence (seconds) inserted where the writer asked for a pause, or where a chunk is cut.
 PAUSES = {"paragraph": 0.75, "line": 0.45, "ellipsis": 0.5, "sentence": 0.2, "clause": 0.1, "word": 0.0}
 _ENGLISH = re.compile(r"(?<![\[A-Za-z-])[A-Za-z]{2,}(?![^\[\]]*\])")      # not inside a [tag]
+_ARABIC = re.compile("[\u0621-\u064a]")
 _HARD_BREAK = re.compile(r"(\n[ \t]*\n\s*)|([ \t]*\n\s*)|(\s*(?:\.{2,}|…)\s*)")
 _SENT_END = re.compile(r"(?<=[.!?؟])\s+")
 _CLAUSE_END = re.compile(r"(?<=[،,;؛:])\s+")
@@ -187,6 +188,8 @@ def with_pause(wav: np.ndarray, sr: int, pause: float) -> np.ndarray:
 # Seconds of voice the model gets to imitate. The two long readings of a cloned voice fit whole:
 # cut to their first sentences, the English words inside Darija came out wrong.
 MAX_REFERENCE = 40.0
+Strength = Tuple[float, float, float]
+FULL: Strength = (1.0, 1.0, 1.0)
 STYLE_GAP = 0.15        # silence where the tone changes inside a line, like taking a breath
 
 
@@ -320,9 +323,38 @@ def _with_sounds(section: Section, voice: Speaker) -> List[Section]:
     return out
 
 
-def load_model(repo: str, adapter: Optional[str] = None, strength: float = 1.0) -> "DarijaTTS":
+def _by_language(section: Section) -> List[Section]:
+    """Cut a mixed text where it goes from Darija to a whole sentence, or a clause of 4 words or
+    more, in English. English words inside a Darija sentence stay in it."""
+    def language_of(text: str, least: int) -> Optional[str]:
+        words = re.sub(r"\[[^\]]*\]", " ", text)
+        if _ARABIC.search(words):
+            return "ary"
+        return "en" if len(re.findall(r"[A-Za-z][A-Za-z'’]*", words)) >= least else None     # None: goes with its neighbour
+
+    units = []
+    for sentence in re.findall(r".+?(?:[.!?؟…]+\s+|\n+|\Z)", section.text, re.S):
+        if language_of(sentence, 3) == "ary":
+            units += [(language_of(c, 4) or "ary", c) for c in re.findall(r".+?(?:[،,;؛]\s+|\Z)", sentence, re.S)]
+        else:
+            units.append((language_of(sentence, 3), sentence))
+    runs: List[List] = []
+    for language, text in units:
+        if runs and (language is None or runs[-1][0] in (language, None)):
+            runs[-1] = [language or runs[-1][0], runs[-1][1] + text]
+        else:
+            runs.append([language, text])
+    out = [replace(section, text=text, pause=0.0) for _, text in runs]
+    for part, (language, _) in zip(out, runs):
+        part.language = language or "ary"
+    if out:
+        out[-1].pause = section.pause
+    return out
+
+
+def load_model(repo: str, adapter: Optional[str] = None, strength: Strength = FULL) -> "DarijaTTS":
     """The engine that runs `repo`, with the model loaded, and the user's trained `adapter` on top.
-    `strength`: how much of the training to apply. Less keeps more of what the model knew, like English."""
+    `strength`: how much of the training to use, for Darija, Darija with English words, and English."""
     if repo == MODELS["vox"][1]:
         from .vox import VoxTTS
         return VoxTTS.from_pretrained(repo)
@@ -342,9 +374,13 @@ class DarijaTTS:
         self.sampling_rate = sampling_rate or model.sampling_rate
         self.normalizer = ArabicNormalizer()
         self._prompts: Dict[tuple, object] = {}
+        self._trained: list = []            # the layers of the user's training, and their full strength
+        self._replaced: list = []           # (weights in use, before the training, after it)
+        self._share = 1.0
+        self.strength: Strength = FULL
 
     @classmethod
-    def from_pretrained(cls, model: str, adapter: Optional[str] = None, strength: float = 1.0) -> "DarijaTTS":
+    def from_pretrained(cls, model: str, adapter: Optional[str] = None, strength: Strength = FULL) -> "DarijaTTS":
         """Load `model` (HF repo or folder), with the user's trained LoRA `adapter` on top if given."""
         import torch
         from omnivoice import OmniVoice
@@ -355,11 +391,18 @@ class DarijaTTS:
                                         dtype=torch.float16 if cuda else torch.float32)
         if adapter:
             from omnivoice.utils.lora import load_lora_adapter
-            net = load_lora_adapter(net, str(adapter), merge=False)
-            for layer in net.modules():
-                if isinstance(getattr(layer, "scaling", None), dict):
-                    layer.scaling = {name: value * strength for name, value in layer.scaling.items()}
-            engine = cls(net.merge_and_unload())
+            # Not merged into the model, so that each sentence can use as much of it as suits its language.
+            load_lora_adapter(net, str(adapter), merge=False)
+            net.eval()
+            engine = cls(net)
+            engine._trained = [(m, dict(m.scaling)) for m in net.modules() if isinstance(getattr(m, "scaling", None), dict)]
+            # The layers that take in and give out the sound are not add-ons: training replaces them whole.
+            for m in net.modules():
+                if hasattr(m, "modules_to_save") and hasattr(m, "original_module"):
+                    for mine in m.modules_to_save.values():
+                        engine._replaced += [(new.data, old.data.clone().to(new), new.data.clone())
+                                             for new, old in zip(mine.parameters(), m.original_module.parameters())]
+            engine.strength = strength
             # It was trained on single sentences, a few seconds each: far from that, it loses its way.
             engine.max_reference, engine.max_chars = 20.0, 110
             return engine
@@ -390,6 +433,18 @@ class DarijaTTS:
             self._prompts[key] = self._encode(np.concatenate(audio[:-1]), " ".join(words)), Pace.of(spoken[-tempo:])
         return self._prompts[key]
 
+    def _use_training(self, text: str, language: str) -> None:
+        darija, mixed, english = self.strength
+        share = english if language == "en" else mixed if _ENGLISH.search(text) or _SPELLED.search(text) else darija
+        if share == self._share:
+            return
+        self._share = share
+        for used, before, after in self._replaced:
+            used.copy_(before + (after - before) * share)
+        for layer, full in self._trained:
+            for name, value in full.items():
+                layer.scaling[name] = value * share
+
     def _encode(self, audio: np.ndarray, words: str):
         return self.model.create_voice_clone_prompt((audio, self.sampling_rate), words)
 
@@ -397,6 +452,7 @@ class DarijaTTS:
              style: Optional[str], recorded: bool) -> np.ndarray:
         """One piece of audio. `recorded`: the voice in `prompt` already has the tone `style`."""
         speed = 1.0 if recorded else STYLES.get(style, Style()).speed      # a recorded clip has its own tempo
+        self._use_training(text, language)
         seconds = params.duration or pace.seconds(text) / (params.speed * speed)
         return self.model.generate(text=text, language=language, voice_clone_prompt=prompt,
                                    **replace(params, speed=1.0, duration=seconds).as_kwargs())[0]
@@ -409,10 +465,16 @@ class DarijaTTS:
         # English words inside Darija: the model hears the voice speak both languages, and says each
         # word in its own. Cutting the sentence and reading the English apart sounds worse: the cuts
         # are heard, and one or two words alone are too short to be said well.
-        mixed = language == "ary" and any(_ENGLISH.search(section.text) for section in sections)
+        # A whole sentence in English is another matter: read after a Darija recording it gets a Darija
+        # accent, so it is read as English, after the English one.
+        asked = language if any(_ARABIC.search(s.text) for s in sections) else "en"
+        if asked == "ary":
+            sections = [part for section in sections for part in _by_language(section)]
+        mixed = any(_ENGLISH.search(s.text) and _ARABIC.search(s.text) for s in sections)
         for i, section in enumerate(sections):
+            language = "en" if asked == "en" or section.language == "en" else "ary"
             clip, recorded = voice.clip(language, section.style, borrow=self.borrows_tones)
-            english = voice.other_language(section.style if recorded else None) if mixed else None
+            english = voice.other_language(section.style if recorded else None) if mixed and language == "ary" else None
             clips = [clip, english] if english and english is not clip else [clip]
             if recorded and self.main_first:
                 main = voice.clip(language)[0]

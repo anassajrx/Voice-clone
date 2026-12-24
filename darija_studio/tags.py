@@ -99,6 +99,7 @@ class Section:
     text: str
     style: Optional[str] = None
     pause: float = 0.0       # silence after it
+    language: Optional[str] = None      # when it is not the one of the script
 
 
 def _pause_seconds(tag: str) -> Optional[float]:

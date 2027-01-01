@@ -33,6 +33,7 @@ LANGUAGES = ("ary", "en")        # Darija (with English words in it), English
 MODELS = {
     "omni": ("OmniVoice", "k2-fsa/OmniVoice"),
     "vox": ("VoxCPM2", "openbmb/VoxCPM2"),
+    "berrah": ("Berrah", "kuln4/berrah"),
     "lahgtna": ("Lahgtna", "oddadmix/lahgtna-omnivoice-v2"),
 }
 
@@ -355,7 +356,7 @@ def _by_language(section: Section) -> List[Section]:
 def load_model(repo: str, adapter: Optional[str] = None, strength: Strength = FULL) -> "DarijaTTS":
     """The engine that runs `repo`, with the model loaded, and the user's trained `adapter` on top.
     `strength`: how much of the training to use, for Darija, Darija with English words, and English."""
-    if repo == MODELS["vox"][1]:
+    if repo in (MODELS["vox"][1], MODELS["berrah"][1]):          # Berrah is VoxCPM2, trained further on Darija
         from .vox import VoxTTS
         return VoxTTS.from_pretrained(repo)
     return DarijaTTS.from_pretrained(repo, adapter, strength)

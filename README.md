@@ -6,7 +6,8 @@ Write Moroccan Darija mixed with English, and hear it in your own voice. Runs in
 |---|---|---|---|
 | `darija_studio.ipynb` | **Start here.** Opens the studio: clone your voice in about 2 minutes, then generate. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_studio.ipynb) | [Open](https://www.kaggle.com/kernels/welcome?src=https://github.com/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_studio.ipynb) |
 | `darija_train_my_voice.ipynb` | Optional. Trains the model on the voice you saved in the studio, plus one long recording you can upload. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_train_my_voice.ipynb) | [Open](https://www.kaggle.com/kernels/welcome?src=https://github.com/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_train_my_voice.ipynb) |
-| `darija_compare.ipynb` | Optional. Hear one text in your saved voice with other free models: Higgs v3, HADRA, Habibi Moroccan. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_compare.ipynb) | |
+| `darija_compare.ipynb` | Optional. Hear one text in your saved voice with other free models: Berrah, Higgs v3, HADRA, Habibi Moroccan. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_compare.ipynb) | |
+| `darija_speech_to_text.ipynb` | Optional. Writes down the Darija said in an audio or a video, with Ziryab. | [Open](https://colab.research.google.com/github/anassajrx/Voice-clone/blob/claude/vibrant-wright-br2qgy/darija_speech_to_text.ipynb) | |
 
 ## Writing a script
 
@@ -32,6 +33,7 @@ Recordings are cleaned of noise with [DPDFNet](https://github.com/ceva-ip/DPDFNe
 
 - [VoiceTuT-TTS](https://github.com/MohammedAly22/VoiceTuT-TTS) by Mohammed Aly (Apache-2.0, see `LICENSE-VoiceTuT`): the studio is adapted from its web app. Changed here: Darija with English, Moroccan numbers, tags, tashkeel, voices with several clips, a choice of models, and a new design.
 - [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2) (Apache-2.0, commercial use allowed): one of the models to choose from. It clones a voice from its sound alone and can be told which tone to use.
+- [Berrah](https://huggingface.co/kuln4/berrah) (Apache-2.0, commercial use allowed): VoxCPM2 trained further on Moroccan conversations by kuln4.
 - [OmniVoice](https://github.com/k2-fsa/OmniVoice) (weights **CC-BY-NC, non-commercial**): the main model, and [Lahgtna](https://huggingface.co/oddadmix/lahgtna-omnivoice-v2), trained from it on Arabic dialects.
 - [DODa Darija speech](https://huggingface.co/datasets/Jip7e/doda-darija-cosyvoice2) (CC-BY 4.0), from [AtlasIA's DODa](https://huggingface.co/datasets/atlasia/DODa-audio-dataset): the 7 Moroccan voices (one clip each, volume adjusted), the training audio, and many of the lines to read.
 - The English voices are synthetic, made with OmniVoice.
